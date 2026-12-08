@@ -22,7 +22,7 @@ from arena_rclpy_mixins.params import declare
 from flatsim.params import DYNAMICS, PAUSED, PHYSICS, PHYSICS_DT, REAL_TIME_FACTOR
 from flatsim.scene import Scene
 from flatsim.world import Twist2D
-from flatsim_msgs.msg import Discs, EntityPoses
+from flatsim_msgs.msg import DiscFrame, EntityPoses
 from flatsim_msgs.srv import AddFloors, AddOutlines, ControlWorld, DeleteEntities, DeletePrefix, DeleteRobot, Republish, SetRobotPose, SpawnBoxes, SpawnRobot
 
 NODE_NAME = 'flatsim'
@@ -113,7 +113,7 @@ class FlatsimServer(rclpy.node.Node):
         self.create_service(SetRobotPose, '~/set_robot_pose', self._set_robot_pose, qos_profile=_SERVICE_QOS)
         self.create_service(DeleteRobot, '~/delete_robot', self._delete_robot, qos_profile=_SERVICE_QOS)
         self.create_service(Republish, '~/republish', self._republish, qos_profile=_SERVICE_QOS)
-        self.create_subscription(Discs, '~/discs', self._on_discs, rclpy.qos.QoSProfile(depth=_TOPIC_QUEUE))
+        self.create_subscription(DiscFrame, '~/discs', self._on_discs, rclpy.qos.QoSProfile(depth=_TOPIC_QUEUE))
         self.create_subscription(EntityPoses, '~/poses', self._on_poses, rclpy.qos.QoSProfile(depth=_TOPIC_QUEUE))
 
         self._thread = threading.Thread(target=self._run, name='flatsim_steps', daemon=True)
@@ -236,7 +236,7 @@ class FlatsimServer(rclpy.node.Node):
             response.success = True
         return response
 
-    def _on_discs(self, msg: Discs) -> None:
+    def _on_discs(self, msg: DiscFrame) -> None:
         with self._turns.callback():
             self._scene.update_discs(msg)
 

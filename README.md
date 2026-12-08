@@ -130,7 +130,7 @@ depth.
 | Topic | Type | Direction |
 | --- | --- | --- |
 | `/clock` | `rosgraph_msgs/Clock` | out, every physics step and every 10 ms while paused |
-| `/flatsim/discs` | `flatsim_msgs/Discs` | in, discs to create or move and discs to remove, applied in order of arrival |
+| `/flatsim/discs` | `flatsim_msgs/DiscFrame` | in, parallel arrays of discs to create or move and the names to remove, applied in order of arrival |
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
 | `<robot_namespace>/odom` | `nav_msgs/Odometry` | out, every step |

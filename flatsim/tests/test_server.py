@@ -114,7 +114,7 @@ def test_straight_drive_follows_the_acceleration_limit(flatsim) -> None:
 
 
 def test_scans_see_boxes_and_discs(flatsim) -> None:
-    from flatsim_msgs.msg import Disc, Discs
+    from flatsim_msgs.msg import DiscFrame
     from flatsim_msgs.srv import DeleteEntities
 
     bench = flatsim()
@@ -137,16 +137,16 @@ def test_scans_see_boxes_and_discs(flatsim) -> None:
         time.sleep(0.05)
         return ahead(robot.scans[-1])
 
-    walker = Disc(name='walker', radius=0.3, x=1.5, y=0.0, z_min=0.0, z_max=1.8)
-    bench.discs.publish(Discs(discs=[walker]))
+    def walker(y: float) -> DiscFrame:
+        return DiscFrame(name=['walker'], radius=[0.3], x=[1.5], y=[y], vx=[0.0], vy=[0.0], z_min=[0.0], z_max=[1.8])
+
+    bench.discs.publish(walker(0.0))
     until(lambda: seen() == pytest.approx(1.5 - 0.3 - LIDAR_X, abs=1e-3), 5.0, 'scan hitting the disc')
-    walker.y = 4.0
-    bench.discs.publish(Discs(discs=[walker]))
+    bench.discs.publish(walker(4.0))
     until(lambda: seen() == pytest.approx(gap, abs=1e-3), 5.0, 'scan back on the wall after the disc moved')
-    walker.y = 0.0
-    bench.discs.publish(Discs(discs=[walker]))
+    bench.discs.publish(walker(0.0))
     until(lambda: seen() < gap - 1.0, 5.0, 'scan hitting the disc again')
-    bench.discs.publish(Discs(removed=['walker']))
+    bench.discs.publish(DiscFrame(removed=['walker']))
     until(lambda: seen() == pytest.approx(gap, abs=1e-3), 5.0, 'scan back on the wall after the disc was removed')
 
     assert list(bench.call('delete_entities', DeleteEntities.Request(names=['wall', 'walker', 'testbot'])).removed) == [True, False, False]

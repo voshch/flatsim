@@ -138,7 +138,7 @@ class Robot:
 
 class Bench:
     def __init__(self, server: typing.Any, probe: typing.Any) -> None:
-        from flatsim_msgs.msg import Discs, EntityPoses
+        from flatsim_msgs.msg import DiscFrame, EntityPoses
         from flatsim_msgs.srv import AddFloors, AddOutlines, ControlWorld, DeleteEntities, DeletePrefix, DeleteRobot, Republish, SetRobotPose, SpawnBoxes, SpawnRobot
         from rosgraph_msgs.msg import Clock
         import rclpy.qos
@@ -147,7 +147,7 @@ class Bench:
         self.probe = probe
         self.clock: list[float] = []
         probe.create_subscription(Clock, '/clock', lambda msg: self.clock.append(seconds(msg.clock)), 1000)
-        self.discs = probe.create_publisher(Discs, '/flatsim/discs', 100)
+        self.discs = probe.create_publisher(DiscFrame, '/flatsim/discs', 100)
         self.poses = probe.create_publisher(EntityPoses, '/flatsim/poses', 100)
         services = {
             'control_world': ControlWorld,

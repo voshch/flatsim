@@ -14,7 +14,7 @@ if typing.TYPE_CHECKING:
     import builtin_interfaces.msg
     import rclpy.node
 
-    from flatsim_msgs.msg import Box, Discs, EntityPose, Floor, Outline
+    from flatsim_msgs.msg import Box, DiscFrame, EntityPose, Floor, Outline
     from flatsim_msgs.srv import SpawnRobot
 
 
@@ -77,14 +77,14 @@ class Scene:
         floors = [name for name in self._floors if name.startswith(prefix)]
         return len(robots) + sum(self.delete([*entities, *floors]))
 
-    def update_discs(self, discs: Discs) -> None:
-        for disc in discs.discs:
-            if disc.name in self.robots:
+    def update_discs(self, discs: DiscFrame) -> None:
+        for name, radius, x, y, vx, vy, z_min, z_max in zip(discs.name, discs.radius, discs.x, discs.y, discs.vx, discs.vy, discs.z_min, discs.z_max, strict=True):
+            if name in self.robots:
                 continue
-            extent = (disc.z_min, disc.z_max)
-            if disc.name not in self.world:
-                self.world.add_disc(disc.name, disc.radius, (disc.x, disc.y), extent)
-            self.world.move(disc.name, (disc.x, disc.y, 0.0), velocity=(disc.vx, disc.vy), z=extent)
+            extent = (z_min, z_max)
+            if name not in self.world:
+                self.world.add_disc(name, radius, (x, y), extent)
+            self.world.move(name, (x, y, 0.0), velocity=(vx, vy), z=extent)
         self.delete(discs.removed)
 
     def spawn_robot(self, node: rclpy.node.Node, request: SpawnRobot.Request, on_command: Callable[[Twist2D], None]) -> None:

@@ -8,8 +8,7 @@ find_package(builtin_interfaces REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Axis.msg"
   "msg/Box.msg"
-  "msg/Disc.msg"
-  "msg/Discs.msg"
+  "msg/DiscFrame.msg"
   "msg/DriveModel.msg"
   "msg/EntityPose.msg"
   "msg/EntityPoses.msg"
