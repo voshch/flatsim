@@ -62,7 +62,9 @@ The server publishes `/clock` and nothing else moves time.
   `real_time_factor` sim seconds per wall second, `0` being as fast as it can.
 - Paused, it advances only on `control_world` with `multi_step`, takes exactly
   that many steps before it answers, and returns the sim time it reached. The
-  frozen time keeps going out on `/clock` every 10 ms.
+  frozen time keeps going out on `/clock` every 100 ms.
+- `/clock` follows the last step of every request and, inside a longer one,
+  every step that moves sim time 50 ms past the previous message.
 
 Parameters of the `flatsim` node (launch arguments of the same names):
 
@@ -129,7 +131,7 @@ depth.
 
 | Topic | Type | Direction |
 | --- | --- | --- |
-| `/clock` | `rosgraph_msgs/Clock` | out, every physics step and every 10 ms while paused |
+| `/clock` | `rosgraph_msgs/Clock` | out, after each step request, every 50 ms of sim time inside one, and every 100 ms while paused |
 | `/flatsim/discs` | `flatsim_msgs/Discs` | in, discs to create or move and discs to remove, applied in order of arrival |
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
