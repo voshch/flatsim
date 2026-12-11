@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import math
 import signal
 import threading
 import time
@@ -20,7 +19,8 @@ import rclpy.signals
 import rosgraph_msgs.msg
 from arena_rclpy_mixins.params import declare
 
-from flatsim.params import DYNAMICS, PAUSED, PHYSICS, PHYSICS_DT, REAL_TIME_FACTOR
+from flatsim.params import DYNAMICS, PAUSED, PHYSICS, PHYSICS_DT, REAL_TIME_FACTOR, ROS_DT
+from flatsim.robot_io import Rate
 from flatsim.scene import Scene
 from flatsim.world import Twist2D
 from flatsim_msgs.msg import DiscFrame, EntityPoses
@@ -28,7 +28,6 @@ from flatsim_msgs.srv import AddFloors, AddOutlines, ControlWorld, DeleteEntitie
 
 NODE_NAME = 'flatsim'
 IDLE_CLOCK_PERIOD = 0.1
-CLOCK_GAP = 0.05
 
 _TOPIC_QUEUE = 100
 _SERVICE_QOS = rclpy.qos.QoSProfile(depth=100)
@@ -100,11 +99,12 @@ class FlatsimServer(rclpy.node.Node):
         self._paused = declare(self, PAUSED).value
         self._real_time_factor = declare(self, REAL_TIME_FACTOR)
 
+        self._ros_dt = declare(self, ROS_DT)
         self._ticks = 0
         self._turns = _Turns()
         self._stop = threading.Event()
         self._clock_publisher = self.create_publisher(rosgraph_msgs.msg.Clock, '/clock', rclpy.qos.QoSProfile(depth=10))
-        self._clock_sent = -math.inf
+        self._exchange = Rate(self._dt)
 
         self.create_service(ControlWorld, '~/control_world', self._control_world, qos_profile=_SERVICE_QOS)
         self.create_service(AddFloors, '~/add_floors', self._add_floors, qos_profile=_SERVICE_QOS)
@@ -127,18 +127,20 @@ class FlatsimServer(rclpy.node.Node):
     def now(self) -> float:
         return self._ticks * self._dt
 
-    def _advance(self, steps: int) -> None:
-        """Take `steps` physics steps, the caller holds the world lock: /clock follows the last one and any that moves sim time CLOCK_GAP past the previous message."""
+    def _advance(self, steps: int, requested: bool) -> None:
+        """Take `steps` physics steps, the caller holds the world lock: /clock and the robots publish every ros_dt and after the last step of a request."""
+        self._exchange.period = max(self._ros_dt.value, self._dt)
         for left in range(steps - 1, -1, -1):
             self._ticks += 1
             now = self.now
-            self._scene.advance(now, stamp_of(now))
-            if not left or now - self._clock_sent >= CLOCK_GAP:
+            due = self._exchange.due(now) or (requested and not left)
+            self._scene.advance(now, stamp_of(now), due)
+            if due:
                 self._publish_clock()
 
     def _publish_clock(self) -> None:
-        self._clock_sent = self.now
-        self._clock_publisher.publish(rosgraph_msgs.msg.Clock(clock=stamp_of(self._clock_sent)))
+        self._exchange.last_stamp = self.now
+        self._clock_publisher.publish(rosgraph_msgs.msg.Clock(clock=stamp_of(self.now)))
 
     def _run(self) -> None:
         pace = _Pace()
@@ -147,7 +149,7 @@ class FlatsimServer(rclpy.node.Node):
                 with self._turns.loop():
                     running = not self._paused
                     if running:
-                        self._advance(1)
+                        self._advance(1, False)
                     else:
                         self._publish_clock()
             except Exception:
@@ -169,7 +171,7 @@ class FlatsimServer(rclpy.node.Node):
             response.success = request.pause or not request.multi_step
             if response.success:
                 self._paused = request.pause
-                self._advance(request.multi_step)
+                self._advance(request.multi_step, True)
                 if not request.multi_step:
                     self._publish_clock()
             response.time = stamp_of(self.now)

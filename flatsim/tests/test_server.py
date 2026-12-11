@@ -29,7 +29,7 @@ def test_paused_server_steps_exactly_on_request(flatsim) -> None:
     assert bench.step(3) == pytest.approx(3 * DT, abs=1e-9)
     until(lambda: bool(bench.clock) and bench.clock[-1] == pytest.approx(3 * DT, abs=1e-9), 5.0, 'clock of the third step')
     stepped = sorted(set(bench.clock))
-    assert stepped == pytest.approx([0.0, 2 * DT, 3 * DT], abs=1e-9)
+    assert stepped == pytest.approx([0.0, DT, 2 * DT, 3 * DT], abs=1e-9)
 
     refused = bench.control(False, 2)
     assert not refused.success
@@ -38,14 +38,31 @@ def test_paused_server_steps_exactly_on_request(flatsim) -> None:
     assert bench.clock[-1] == pytest.approx(3 * DT, abs=1e-9)
 
 
-def test_long_step_request_spaces_its_clock_by_the_gap_and_ends_on_the_last_step(flatsim) -> None:
-    bench = flatsim()
+def test_long_step_request_spaces_its_clock_by_ros_dt_and_ends_on_the_last_step(flatsim) -> None:
+    bench = flatsim(ros_dt=2 * DT)
     bench.step(0)
     until(lambda: bool(bench.clock), 5.0, 'idle clock of a paused server')
     assert bench.step(30) == pytest.approx(30 * DT, abs=1e-9)
     until(lambda: bench.clock[-1] == pytest.approx(30 * DT, abs=1e-9), 5.0, 'clock of the last step')
     stepped = sorted(set(bench.clock))
-    assert stepped == pytest.approx([0.0, *(k * DT for k in range(2, 30, 2)), 30 * DT], abs=1e-9)
+    assert stepped == pytest.approx([k * DT for k in range(0, 31, 2)], abs=1e-9)
+
+
+@pytest.mark.parametrize(('ros_dt', 'stride'), [(0.0, 1), (4 * DT, 4)])
+def test_ros_dt_spaces_clock_and_odom_of_a_running_server(flatsim, ros_dt: float, stride: int) -> None:
+    import rclpy.parameter
+
+    bench = flatsim(paused=False)
+    robot = bench.spawn('bot')
+    bench.server.set_parameters([rclpy.parameter.Parameter('ros_dt', value=ros_dt)])
+    seen = len(bench.clock)
+    until(lambda: len(bench.clock) > seen + 4, 20.0, 'clock at the new period')
+    del bench.clock[:]
+    robot.odom.clear()
+    until(lambda: len(bench.clock) > 6 and len(robot.odom) > 6, 20.0, 'clock and odom')
+    for stamps in (list(bench.clock), [seconds(msg.header.stamp) for msg in robot.odom]):
+        gaps = [after - before for before, after in zip(stamps, stamps[1:], strict=False)]
+        assert gaps == pytest.approx([stride * DT] * len(gaps), abs=1e-6)
 
 
 def test_unpaused_server_advances_its_clock_within_the_real_time_factor(flatsim) -> None:

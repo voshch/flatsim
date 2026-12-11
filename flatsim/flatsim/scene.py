@@ -58,6 +58,9 @@ class Scene:
     def delete(self, names: Collection[str]) -> list[bool]:
         removed: list[bool] = []
         floors = len(self._floors)
+        for io in self.robots.values():
+            for name in names:
+                io.touched.pop(name, None)
         for name in names:
             if name in self._floors:
                 del self._floors[name]
@@ -110,6 +113,7 @@ class Scene:
         if io is None:
             return False
         self.world.set_robot_pose(name, pose, z)
+        io.touched.clear()
         io.publish_transforms(self.world, stamp)
         return True
 
@@ -119,12 +123,18 @@ class Scene:
             return False
         self.world.remove(name)
         io.close(node)
+        for other in self.robots.values():
+            other.touched.pop(name, None)
         return True
 
-    def advance(self, now: float, stamp: builtin_interfaces.msg.Time) -> None:
-        """Step the world to `now` and publish what is due."""
+    def advance(self, now: float, stamp: builtin_interfaces.msg.Time, exchange: bool) -> None:
+        """Step the world to `now` and publish what is due when `exchange`."""
         if self.world.advance(now):
-            self.publish(stamp, every=False)
+            if exchange:
+                self.publish(stamp, every=False)
+            else:
+                for io in self.robots.values():
+                    io.gather(self.world)
 
     def publish(self, stamp: builtin_interfaces.msg.Time, every: bool, prefix: str = '') -> None:
         robots = [io for name, io in self.robots.items() if name.startswith(prefix)]

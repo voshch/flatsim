@@ -63,14 +63,15 @@ The server publishes `/clock` and nothing else moves time.
 - Paused, it advances only on `control_world` with `multi_step`, takes exactly
   that many steps before it answers, and returns the sim time it reached. The
   frozen time keeps going out on `/clock` every 100 ms.
-- `/clock` follows the last step of every request and, inside a longer one,
-  every step that moves sim time 50 ms past the previous message.
+- `/clock` and the robots' messages go out every `ros_dt` of sim time and after the
+  last step of every request, `/clock` also at every pause.
 
 Parameters of the `flatsim` node (launch arguments of the same names):
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `physics_dt` | `0.0333` | Physics step in sim seconds. Fixed at start. |
+| `ros_dt` | `0.02` | Sim seconds between messages, `0` or anything below `physics_dt` = every physics step. Can be set while running. |
 | `real_time_factor` | `1.0` | Pace while unpaused, `0` = unbounded. Can be set while running. |
 | `paused` | `false` | Start paused. Fixed at start, changed through `control_world`. |
 | `dynamics` | `rigid` | `rigid`: walls and obstacles stop or push a robot, pedestrian discs touch it without pushing. `kinematic`: it passes through, contacts are still published. Fixed at start. |
@@ -131,7 +132,7 @@ depth.
 
 | Topic | Type | Direction |
 | --- | --- | --- |
-| `/clock` | `rosgraph_msgs/Clock` | out, after each step request, every 50 ms of sim time inside one, and every 100 ms while paused |
+| `/clock` | `rosgraph_msgs/Clock` | out, every `ros_dt` of sim time, after each step request, and every 100 ms while paused |
 | `/flatsim/discs` | `flatsim_msgs/DiscFrame` | in, parallel arrays of discs to create or move and the names to remove, applied in order of arrival |
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
