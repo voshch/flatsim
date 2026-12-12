@@ -1,7 +1,7 @@
 # flatsim
 
 A 2D physics simulator for mobile robots on ROS 2: planar robots, walls,
-obstacles and pedestrians on Box2D 3 (`pyb2d3`) or on Warp, with ray-cast sensors
+obstacles and pedestrians on Box2D 3 (`pyb2d3`), on Warp or on the batched Warp core, with ray-cast sensors
 and no renderer. One server process owns sim time and steps one world. It is
 driven through ROS services and topics, and steps also over a UNIX socket.
 
@@ -13,6 +13,8 @@ flatsim/                     this repository
 |   |-- flatsim/
 |   |   |-- world.py         FlatWorld: bodies, outlines, boxes, discs, levels, stepping, batched ray casts, contacts
 |   |   |-- warp_world.py    WarpWorld: the same API with bodies, contacts and ray casts on a Warp device
+|   |   |-- batch.py         BatchSim: the batched training core, many envs stepped and cast by Warp kernels
+|   |   |-- batch_world.py   BatchWorld: the same API on the batched core, one env per robot
 |   |   |-- physics.py       the engine choice, make_world
 |   |   |-- drive.py         DriveModel: per-axis velocity and acceleration limits, gain, lag, traction, pivot, turning radius
 |   |   |-- sensors.py       beam fans, lidar and depth camera point clouds, IMU acceleration
@@ -86,7 +88,7 @@ Parameters of the `flatsim` node (launch arguments of the same names):
 | `real_time_factor` | `1.0` | Pace while unpaused, `0` = unbounded. Can be set while running. |
 | `paused` | `false` | Start paused. Fixed at start, changed through `control_world`. |
 | `dynamics` | `rigid` | `rigid`: walls and obstacles stop or push a robot, pedestrian discs touch it without pushing. `kinematic`: it passes through, contacts are still published. Fixed at start. |
-| `physics` | `auto` | `box2d`, `warp`, or `auto`: `warp` when a CUDA device is visible, else `box2d`. Fixed at start. |
+| `physics` | `auto` | `box2d`, `warp`, `batch`, or `auto`: `warp` when a CUDA device is visible, else `box2d`, never `batch`. `batch` runs on the CUDA device when one is visible, else on the CPU. Fixed at start. |
 
 ## Physics
 
@@ -99,6 +101,16 @@ bit-equal between the two, a run repeats exactly on one device with one engine.
 Warp keeps the nearest 16 hits per beam in `cast` and 64 contact manifolds per robot. The
 first start on a machine compiles the kernels, about a minute, and later starts
 load them from `~/.cache/warp`.
+
+`batch` runs the world on the kernels of `flatsim.batch`, the batched core that
+training steps thousands of envs on, on a CUDA device when one is visible: one
+env per robot, outlines rasterized into a 5 cm grid for contacts and cast
+exactly along their segments, boxes and discs exact, each robot the convex hull
+of its footprint (a disc without one). A blocked robot stops at contact and
+slides along the contact surface, a box moving into a robot pushes it out, peers
+block without shoving as discs of their circumradius, footprint or not, and
+`cast` is not offered.
+tests/test_batch_world.py holds it against Box2D.
 
 ## World
 
@@ -187,11 +199,12 @@ simulated.
 ## Library
 
 The world is usable without ROS: `flatsim.world`, `flatsim.warp_world`,
-`flatsim.physics`, `flatsim.drive`, `flatsim.sensors` and `flatsim.urdf` import
-only `attrs`, `numpy`, `pyb2d3` and `warp`.
+`flatsim.batch`, `flatsim.batch_world`, `flatsim.physics`, `flatsim.drive`,
+`flatsim.sensors` and `flatsim.urdf` import only `attrs`, `numpy`, `pyb2d3` and
+`warp`.
 
-- `make_world(dt, dynamics, physics)` returns a `FlatWorld` or a `WarpWorld`,
-  which share what follows. They step in whole `dt` steps. `advance(to)` takes
+- `make_world(dt, dynamics, physics)` returns a `FlatWorld`, a `WarpWorld` or a
+  `BatchWorld`, which share what follows. They step in whole `dt` steps. `advance(to)` takes
   every step that fits before `to` and returns how many it took.
 - `add_outline`, `add_box`, `add_disc`, `move`, `remove`, `set_levels`,
   `add_robot`, `command`, `set_robot_pose` mirror the services above.
@@ -208,6 +221,11 @@ only `attrs`, `numpy`, `pyb2d3` and `warp`.
 - `robot_state` gives pose, body twist and body acceleration, `contacts` the
   entities a robot's shape touches. `DriveModel.encoded` turns a body twist
   into the setpoint it answers to, the twist wheel odometry reads.
+- `flatsim.batch.BatchSim(maps, robot, n_envs)` steps `n_envs` independent
+  worlds, each a `Robot` on one of the `GridMap`s with its goal, obstacle discs
+  and pedestrians, placed by `Episodes`. `reset(mask)`, `set_command`,
+  `step(steps)` and `cast` work on all envs at once, and `pose`, `twist`, `goal`,
+  `contact`, `episode` and `ranges` are Warp arrays on its device.
 
 The same inputs give byte-identical states and scans.
 

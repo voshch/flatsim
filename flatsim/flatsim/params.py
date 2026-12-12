@@ -16,6 +16,7 @@ class Physics(enum.Enum):
     AUTO = 'auto'
     BOX2D = 'box2d'
     WARP = 'warp'
+    BATCH = 'batch'
 
 
 PHYSICS_DT = Param[float]('physics_dt', 0.0333, 'Physics step in sim seconds.', constraint=Range(lo=0.0, lo_open=True), read_only=True)

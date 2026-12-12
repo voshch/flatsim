@@ -246,7 +246,7 @@ class Bench:
         time.sleep(0.05)
 
 
-@pytest.fixture(params=['box2d', 'warp'])
+@pytest.fixture(params=['box2d', 'warp', 'batch'])
 def flatsim(request: pytest.FixtureRequest) -> Iterator[Callable[..., Bench]]:
     """Factory of a paused server (or one with the given parameters) and its probe."""
     rclpy = pytest.importorskip('rclpy')
