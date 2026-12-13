@@ -18,6 +18,7 @@ import rclpy.qos
 import rclpy.signals
 import rosgraph_msgs.msg
 from arena_rclpy_mixins.params import declare
+from arena_rclpy_mixins.step_socket import OnExecutor, enabled, serve, socket_path
 
 from flatsim.params import DYNAMICS, PAUSED, PHYSICS, PHYSICS_DT, REAL_TIME_FACTOR, ROS_DT
 from flatsim.robot_io import Rate
@@ -90,7 +91,7 @@ class _Pace:
 class FlatsimServer(rclpy.node.Node):
     """Steps the world on its clock: free-running at `real_time_factor` when unpaused, on request when paused."""
 
-    def __init__(self, *, parameter_overrides: list[rclpy.parameter.Parameter] | None = None) -> None:
+    def __init__(self, *, parameter_overrides: list[rclpy.parameter.Parameter] | None = None, step_socket: str | None = None) -> None:
         super().__init__(NODE_NAME, parameter_overrides=parameter_overrides)
         self._dt = declare(self, PHYSICS_DT).value
         dynamics = declare(self, DYNAMICS).value
@@ -121,6 +122,7 @@ class FlatsimServer(rclpy.node.Node):
 
         self._thread = threading.Thread(target=self._run, name='flatsim_steps', daemon=True)
         self._thread.start()
+        self._step_socket = serve(step_socket, OnExecutor(self, self._socket_step), self.get_logger().error) if step_socket is not None else None
         self.get_logger().info(f'flatsim up: {type(self._scene.world).__name__}, dt {self._dt}, {dynamics.value}, real_time_factor {self._real_time_factor.value:g}, {"paused" if self._paused else "running"}')
 
     @property
@@ -176,6 +178,14 @@ class FlatsimServer(rclpy.node.Node):
                     self._publish_clock()
             response.time = stamp_of(self.now)
         return response
+
+    def _socket_step(self, n: int) -> float:
+        """Pause and take n steps, n = 0 only reads the time."""
+        with self._turns.callback():
+            if n:
+                self._paused = True
+                self._advance(n, True)
+            return self.now
 
     def _add_floors(self, request: AddFloors.Request, response: AddFloors.Response) -> AddFloors.Response:
         with self._turns.callback():
@@ -254,6 +264,8 @@ class FlatsimServer(rclpy.node.Node):
             self._scene.move(msg.poses)
 
     def destroy_node(self) -> None:
+        if self._step_socket is not None:
+            self._step_socket.close()
         self._stop.set()
         self._thread.join()
         super().destroy_node()
@@ -270,7 +282,7 @@ def main() -> None:
     executor = rclpy.executors.SingleThreadedExecutor()
     node = None
     try:
-        node = FlatsimServer()
+        node = FlatsimServer(step_socket=socket_path() if enabled() else None)
         executor.add_node(node)
         executor.spin()
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):

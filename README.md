@@ -3,7 +3,7 @@
 A 2D physics simulator for mobile robots on ROS 2: planar robots, walls,
 obstacles and pedestrians on Box2D 3 (`pyb2d3`) or on Warp, with ray-cast sensors
 and no renderer. One server process owns sim time and steps one world. It is
-driven entirely through ROS services and topics.
+driven through ROS services and topics, and steps also over a UNIX socket.
 
 ## Layout
 
@@ -63,6 +63,17 @@ The server publishes `/clock` and nothing else moves time.
 - Paused, it advances only on `control_world` with `multi_step`, takes exactly
   that many steps before it answers, and returns the sim time it reached. The
   frozen time keeps going out on `/clock` every 100 ms.
+- The step link takes the same steps without ROS, on the UNIX seqpacket socket
+  `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`. A request is one little-endian
+  `uint32` n, the reply a `bool` success and a little-endian `float64` sim time
+  (`struct` `<?d`, 9 bytes). n > 0 pauses the world and takes n steps, n = 0
+  only reads the time, a failed step replies `false`. `flatsim_server` binds the
+  socket at start through `StepSocket` of `arena_rclpy_mixins.step_socket`,
+  shared with arena_mujoco, unless `ARENA_STEP_LINK=ros`: it replaces a stale
+  file, waits up to 5 s for a server that still answers on the path to close it
+  and then takes the path over, and removes the path on shutdown only while it
+  still names its own socket. `FlatsimServer(step_socket=path)` binds it at `path`,
+  the default `None` binds none.
 - `/clock` and the robots' messages go out every `ros_dt` of sim time and after the
   last step of every request, `/clock` also at every pause.
 
@@ -210,7 +221,9 @@ cd src/flatsim/flatsim && python3 -m pytest tests
 The tests of the library run without ROS. The server tests start a
 `flatsim_server` and a probe node in the test process and skip when
 `flatsim_msgs` is not built. They use `/clock` and `/flatsim`, so give them a
-`ROS_DOMAIN_ID` of their own on a shared network.
+`ROS_DOMAIN_ID` of their own on a shared network. `tests/test_step_socket.py`
+covers the steps a server takes for socket requests and binds the socket under
+the test's `tmp_path`, never the per-domain path.
 
 ## License
 
