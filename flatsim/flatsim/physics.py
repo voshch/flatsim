@@ -31,8 +31,6 @@ def make_world(dt: float, dynamics: Dynamics = Dynamics.RIGID, physics: Physics 
 
         from flatsim.batch_world import BatchWorld
 
-        wp.config.quiet = True
-        wp.init()
         return BatchWorld(dt, dynamics, 'cuda' if wp.is_cuda_available() else 'cpu')
     if resolve(physics) is Physics.WARP:
         from flatsim.warp_world import WarpWorld

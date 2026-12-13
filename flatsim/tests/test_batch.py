@@ -212,6 +212,64 @@ def test_command_expires_after_the_timeout_and_non_finite_ones_are_dropped():
     assert sim.twist.numpy()[0][0] == pytest.approx(0.0)
 
 
+def test_a_command_times_out_on_the_same_step_as_flatworld():
+    drive = DriveModel(linear=Axis(-1.0, 1.0), lateral=Axis(0.0, 0.0), angular=Axis(-2.0, 2.0), timeout=0.25)
+    world = make_world(DT, Dynamics.KINEMATIC, Physics.BOX2D)
+    world.add_robot('robot', (2.0, 2.0, 0.0), 0.0, drive, radius=0.2)
+    sim = _sim(_room(), drive, rigid=False)
+    _place(sim, [(2.0, 2.0, 0.0)])
+    world.command('robot', (0.5, 0.0, 0.0))
+    _command(sim, (0.5, 0.0, 0.0))
+    for _ in range(12):
+        world.advance(world.time + DT)
+        sim.step()
+        assert sim.twist.numpy()[0][0] == pytest.approx(world.robot_state('robot').vx, abs=1e-4)
+
+
+def test_contacts_are_flagged_only_when_asked():
+    flags = []
+    for contacts in (True, False):
+        sim = BatchSim([_room()], Robot(radius=0.2, drive=FREE, lidar=LIDAR), 1, dt=DT, contacts=contacts)
+        _place(sim, [(5.5, 2.0, 0.0)])
+        for _ in range(30):
+            _command(sim, (1.0, 0.0, 0.0))
+            sim.step()
+        flags.append(int(sim.contact.numpy()[0]))
+    assert flags == [1, 0]
+
+
+def test_seed_redraws_the_maps_at_the_next_reset():
+    sim = BatchSim([_room(), _room(4.0, 3.0)], Robot(radius=0.2, drive=FREE, lidar=LIDAR), 64, dt=DT, episodes=Episodes(start_clearance=0.3))
+    before = sim.map_of.numpy().copy()
+    sim.seed(1)
+    assert (sim.map_of.numpy() == before).all()
+    sim.reset()
+    assert (sim.map_of.numpy() == np.random.default_rng(1).integers(0, 2, 64)).all()
+
+
+def test_the_same_seed_gives_the_same_episodes_again():
+    sim = BatchSim([_room()], Robot(radius=0.2, drive=FREE, lidar=LIDAR), 16, dt=DT, episodes=Episodes(start_clearance=0.3, peds=(1, 2)))
+    runs = []
+    for _ in range(2):
+        sim.seed(4)
+        sim.reset()
+        for _ in range(20):
+            sim.step()
+        sim.reset()
+        runs.append(np.concatenate([sim.pose.numpy()[:, :2], sim.goal.numpy(), sim.discs.goal.numpy().reshape(16, -1)], axis=1))
+    assert np.array_equal(runs[0], runs[1])
+
+
+def test_placement_without_a_fit_takes_the_best_point_it_tried():
+    episodes = Episodes(start_clearance=3.0, goal_distance=(20.0, 30.0))
+    sim = BatchSim([_room()], Robot(radius=0.2, drive=FREE, lidar=LIDAR), 256, dt=DT, episodes=episodes, seed=3)
+    sim.reset()
+    pose, goal = sim.pose.numpy(), sim.goal.numpy()
+    wall = np.minimum.reduce([pose[:, 0], 6.0 - pose[:, 0], pose[:, 1], 4.0 - pose[:, 1]])
+    assert (wall > 1.2).all()
+    assert (np.hypot(*(goal - pose[:, :2]).T) > 1.0).all()
+
+
 @pytest.mark.parametrize('device', DEVICES)
 def test_reset_puts_robot_goal_and_obstacles_apart_on_free_cells(device: str):
     episodes = Episodes(start_clearance=0.5, goal_distance=(2.0, 4.0), obstacles=(2, 3), obstacle_radius=(0.2, 0.4), obstacle_clearance=0.5)

@@ -217,7 +217,7 @@ def drive_struct(model: DriveModel) -> Drive:
 
 
 def box_struct(center: np.ndarray, yaw: np.ndarray, half: np.ndarray, z: np.ndarray, device: str, levels: np.ndarray | None = None, velocity: np.ndarray | None = None) -> Boxes:
-    """Kernel form of oriented boxes shared by every env: centers (n, 2), yaws (n,), half extents (n, 2), world z (n, 2), floor bitmasks (n,) (floor 0 without), velocities (n, 2) (at rest without)."""
+    """Kernel form of oriented boxes shared by every env."""
     n = len(yaw)
     pad = max(1, n)
 
@@ -549,8 +549,8 @@ def drive_kernel(hull: bool, push: bool, touch: bool) -> wp.Kernel:
         drive = drives[i]
         radius = radii[i]
         bit = bits[i]
-        a = age[i] + dt
-        age[i] = a
+        a = age[i]
+        age[i] = a + dt
         cmd = command[i]
         if a > drive.timeout:
             cmd = wp.vec3(0.0, 0.0, 0.0)
@@ -774,11 +774,15 @@ def _sample_clear(maps: Maps, m: int, key: int, need: float, tries: int) -> wp.v
     best = wp.vec2(0.0, 0.0)
     if count == 0:
         return best
+    widest = wp.int32(-1)
     for _t in range(tries):
         p = _free_point(maps, m, wp.randi(state, 0, count), wp.randf(state), wp.randf(state))
-        best = p
-        if float(_clear_at(maps, m, p) - 1) * maps.resolution >= need:
+        c = _clear_at(maps, m, p)
+        if float(c - 1) * maps.resolution >= need:
             return p
+        if c > widest:
+            best = p
+            widest = c
     return best
 
 
@@ -791,6 +795,7 @@ def _reset(
     seed: int,
     mask: wp.array(dtype=int),
     episode: wp.array(dtype=int),
+    next_map: wp.array(dtype=int),
     map_of: wp.array(dtype=int),
     pose: wp.array(dtype=wp.vec3),
     twist: wp.array(dtype=wp.vec3),
@@ -806,7 +811,8 @@ def _reset(
     e = episode[i] + 1
     episode[i] = e
     state = wp.rand_init(seed, i * 7919 + e * 104729)
-    m = map_of[i]
+    m = next_map[i]
+    map_of[i] = m
     zero = wp.vec3(0.0, 0.0, 0.0)
     twist[i] = zero
     setpoint[i] = zero
@@ -819,11 +825,15 @@ def _reset(
         discs.vel[k] = wp.vec2(0.0, 0.0)
     start = _sample_clear(maps, m, wp.randi(state), ep.start_clearance + radius, ep.tries)
     target = wp.vec2(start)
+    miss = float(BIG)
     for _t in range(ep.tries):
         g = _sample_clear(maps, m, wp.randi(state), ep.start_clearance + radius, 4)
         d = wp.length(g - start)
-        target = g
-        if d >= ep.goal_min and d <= ep.goal_max:
+        off = wp.max(wp.max(ep.goal_min - d, d - ep.goal_max), 0.0)
+        if off < miss:
+            target = g
+            miss = off
+        if off == 0.0:
             break
     pose[i] = wp.vec3(start[0], start[1], wp.randf(state, -3.141592653589793, 3.141592653589793))
     goal[i] = target
@@ -1186,6 +1196,7 @@ class BatchSim:
         device: str | None = None,
         seed: int = 0,
         sf: SocialForce | None = None,
+        contacts: bool = True,
     ) -> None:
         wp.init()
         self._device = str(wp.get_device(device))
@@ -1200,7 +1211,7 @@ class BatchSim:
         self._ep = placement(episodes)
         self._drives = wp.array([drive_struct(robot.drive)] * n_envs, dtype=Drive, device=self._device)
         hull, self._reach = body_hull(robot.footprint, robot.radius)
-        self._drive = drive_kernel(hull is not None, False, True)
+        self._drive = drive_kernel(hull is not None, False, contacts)
         self._radii = wp.full(n_envs, self._reach, dtype=float, device=self._device)
         self._hulls, self._hull_n = hull_arrays([hull] * n_envs, self._device)
         self._boxes = box_struct(np.zeros((0, 2)), np.zeros(0), np.zeros((0, 2)), np.zeros((0, 2)), self._device)
@@ -1221,6 +1232,7 @@ class BatchSim:
         self._map_count = len(maps)
         rng = np.random.default_rng(seed)
         self.map_of = wp.array(rng.integers(0, len(maps), n_envs).astype(np.int32), dtype=int, device=dev)
+        self._next_map = wp.clone(self.map_of)
         self.episode = wp.zeros(n_envs, dtype=int, device=dev)
         self.pose = wp.zeros(n_envs, dtype=wp.vec3, device=dev)
         self.twist = wp.zeros(n_envs, dtype=wp.vec3, device=dev)
@@ -1253,16 +1265,18 @@ class BatchSim:
         return self._discs
 
     def seed(self, seed: int) -> None:
-        """Reseed episode placement and redraw each env's map, both taking effect at the next reset."""
+        """Restart the episode stream from `seed` and redraw each env's map, both taking effect at the next reset."""
         self._seed = seed
-        self.map_of.assign(np.random.default_rng(seed).integers(0, self._map_count, self._n).astype(np.int32))
+        self._tick = 0
+        self.episode.zero_()
+        self._next_map.assign(np.random.default_rng(seed).integers(0, self._map_count, self._n).astype(np.int32))
 
     def reset(self, mask: wp.array | None = None) -> None:
         """New episodes for the envs whose `mask` entry is nonzero, every env without a mask, then a fresh scan."""
         wp.launch(
             _reset,
             dim=self._n,
-            inputs=[self._ep, self._maps, self._discs, self._reach, self._seed, self._all if mask is None else mask, self.episode, self.map_of, self.pose, self.twist, self.setpoint, self.command, self.age, self.goal, self.contact],
+            inputs=[self._ep, self._maps, self._discs, self._reach, self._seed, self._all if mask is None else mask, self.episode, self._next_map, self.map_of, self.pose, self.twist, self.setpoint, self.command, self.age, self.goal, self.contact],
             device=self._device,
         )
         self.cast()

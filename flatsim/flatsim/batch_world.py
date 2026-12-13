@@ -10,7 +10,7 @@ import attrs
 import numpy as np
 import warp as wp
 
-from flatsim.batch import BIG, CLEARANCE_CAP, Discs, Drive, Edges, GridMap, _pack_maps, _rays, body_hull, box_struct, drive_kernel, drive_struct, hull_arrays
+from flatsim.batch import BIG, CLEARANCE_CAP, Boxes, Discs, Drive, Edges, GridMap, _pack_maps, _rays, body_hull, box_struct, drive_kernel, drive_struct, hull_arrays
 from flatsim.drive import DriveModel
 from flatsim.world import _CONTACT_MARGIN, _LEVEL_EPS, _STEP_EPS, GROUND_SLAB, ROBOT_HEIGHT, Dynamics, Point, Pose2D, RobotState, ScanSpec, Touch, Twist2D
 
@@ -99,9 +99,22 @@ class _Plan:
 
 
 @wp.kernel
-def _robot_discs(pose: wp.array(dtype=wp.vec3), robots: int, first: int, discs: Discs):
+def _robot_discs(pose: wp.array(dtype=wp.vec3), first: int, discs: Discs):
     i, j = wp.tid()
     discs.pos[i * discs.per_env + first + j] = wp.vec2(pose[j][0], pose[j][1])
+
+
+@wp.kernel
+def _drift_boxes(boxes: Boxes, dt: float):
+    k = wp.tid()
+    boxes.center[k] = boxes.center[k] + boxes.velocity[k] * dt
+
+
+@wp.kernel
+def _drift_discs(discs: Discs, dt: float):
+    i, k = wp.tid()
+    slot = i * discs.per_env + k
+    discs.pos[slot] = discs.pos[slot] + discs.vel[slot] * dt
 
 
 def _crossed(a: np.ndarray, b: np.ndarray, low: np.ndarray, resolution: float) -> np.ndarray:
@@ -221,11 +234,13 @@ class BatchWorld:
         self._bodies: dict[str, _Body] = {}
         self._parts: dict[str, _Cells] = {}
         self._moved: set[str] = set()
+        self._freed = False
         self._clear: np.ndarray | None = None
         self._grid: GridMap | None = None
         self._maps = None
         self._boxes = None
         self._discs: Discs | None = None
+        self._unplaced = False
         self._plan: _Plan | None = None
         self._bits_key: tuple[int, ...] | None = None
         self._state: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -285,7 +300,7 @@ class BatchWorld:
         self.remove(name)
         segments = [((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))) for ring in rings for a, b in zip(ring, [*ring[1:], *ring[:1]], strict=True) if len(ring) > 1]
         self._shapes[name] = _Shape(z, segments=np.array(segments, dtype=np.float64).reshape(-1, 2, 2))
-        self._grid = None
+        self._moved.add(name)
 
     def add_box(self, name: str, size: Point, pose: Pose2D, z: tuple[float, float]) -> None:
         """Kinematic box of full extents `size`, centered on `pose`."""
@@ -303,7 +318,8 @@ class BatchWorld:
         """Place an entity and set the velocity a box or disc keeps until the next move."""
         shape = self._shapes[name]
         placed = (float(pose[0]), float(pose[1]), float(pose[2]))
-        changed = placed != shape.pose or (z is not None and z != shape.z)
+        rezoned = z is not None and z != shape.z
+        changed = placed != shape.pose or rezoned
         shape.pose = placed
         shape.velocity = (float(velocity[0]), float(velocity[1]))
         if z is not None:
@@ -312,7 +328,9 @@ class BatchWorld:
             if changed:
                 self._moved.add(name)
             return
-        if shape.half is not None:
+        if not rezoned:
+            self._unplaced = True
+        elif shape.half is not None:
             self._boxes = None
         else:
             self._discs = None
@@ -321,7 +339,9 @@ class BatchWorld:
         shape = self._shapes.pop(name, None)
         if shape is not None:
             if shape.segments is not None:
-                self._grid = None
+                self._parts.pop(name, None)
+                self._moved.discard(name)
+                self._freed = True
             elif shape.half is not None:
                 self._boxes = None
             else:
@@ -414,7 +434,7 @@ class BatchWorld:
     def _sync(self) -> None:
         """Upload whatever changed on the host: the outline grid, boxes, discs and robot disc slots."""
         dev = self._device
-        if self._grid is not None and self._moved:
+        if self._grid is not None and (self._moved or self._freed):
             low = np.asarray(self._grid.origin)
             height, width = self._grid.occupied.shape
             fresh = []
@@ -428,11 +448,17 @@ class BatchWorld:
                 fresh.append(part.cells)
             if self._grid is not None:
                 grid = _compose(list(self._parts.values()), low, width, height, self._resolution, None)
-                clear = _closer(self._clear, grid.occupied, np.concatenate(fresh), width)
-                self._grid = attrs.evolve(grid, clearance=clear)
-                self._maps, _ = _pack_maps([self._grid], 0.0, dev)
-                self._clear = clear
+                if self._freed:
+                    self._grid = grid
+                    self._maps, (clear,) = _pack_maps([grid], 0.0, dev)
+                    self._clear = clear.reshape(height, width)
+                else:
+                    clear = _closer(self._clear, grid.occupied, np.concatenate(fresh), width)
+                    self._grid = attrs.evolve(grid, clearance=clear)
+                    self._maps, _ = _pack_maps([self._grid], 0.0, dev)
+                    self._clear = clear
         self._moved.clear()
+        self._freed = False
         if self._grid is None:
             outlines = {name: shape for name, shape in self._shapes.items() if shape.segments is not None}
             placed = {name: _placed(shape.segments, shape.pose) for name, shape in outlines.items()}
@@ -459,26 +485,48 @@ class BatchWorld:
             )
         if self._discs is None:
             self._discs = self._pack_discs()
+        if self._unplaced:
+            self._place()
+            self._unplaced = False
         key = tuple(1 << self.level(body.z) for body in self._bodies.values())
         if key != self._bits_key:
             self._bits_key = key
             self._bits = wp.array(np.array(key or (1,), dtype=np.int32), dtype=int, device=dev)
         if len(self._bodies):
-            wp.launch(_robot_discs, dim=(len(self._bodies), len(self._bodies)), inputs=[self._pose, len(self._bodies), self._first_robot, self._discs], device=dev)
+            wp.launch(_robot_discs, dim=(len(self._bodies), len(self._bodies)), inputs=[self._pose, self._first_robot, self._discs], device=dev)
+
+    def _place(self) -> None:
+        """Write the host poses and velocities of boxes and discs into their packed arrays."""
+        if self._box_rows:
+            pose = np.array([shape.pose for shape in self._box_rows])
+            self._boxes.center.assign(pose[:, :2].astype(np.float32))
+            self._boxes.axis.assign(np.stack([np.cos(pose[:, 2]), np.sin(pose[:, 2])], axis=1).astype(np.float32))
+            self._boxes.velocity.assign(np.array([shape.velocity for shape in self._box_rows], dtype=np.float32))
+        if self._disc_rows:
+            self._discs.pos.assign(self._disc_column([shape.pose[:2] for shape in self._disc_rows]))
+            self._discs.vel.assign(self._disc_column([shape.velocity for shape in self._disc_rows]))
+
+    def _disc_column(self, values: list[tuple[float, ...]]) -> np.ndarray:
+        out = np.zeros((max(1, len(self._bodies)), self._discs.per_env, 2), dtype=np.float32)
+        out[:, : len(values)] = values
+        return out.reshape(-1, 2)
 
     def _pack_discs(self) -> Discs:
         world = [shape for shape in self._shapes.values() if shape.half is None and shape.segments is None]
+        self._disc_rows = world
         bodies = list(self._bodies.values())
         n = max(1, len(bodies))
         per_env = max(1, len(world) + len(bodies))
         self._first_robot = len(world)
         pos = np.zeros((n, per_env, 2), dtype=np.float32)
+        vel = np.zeros((n, per_env, 2), dtype=np.float32)
         radius = np.zeros((n, per_env), dtype=np.float32)
         ped = np.zeros((n, per_env), dtype=np.int32)
         z = np.zeros((n, per_env, 2), dtype=np.float32)
         mask = np.zeros((n, per_env), dtype=np.int32)
         for k, shape in enumerate(world):
             pos[:, k] = shape.pose[:2]
+            vel[:, k] = shape.velocity
             radius[:, k] = shape.radius
             ped[:, k] = 1
             z[:, k] = shape.z
@@ -492,7 +540,7 @@ class BatchWorld:
         discs = Discs()
         discs.per_env = per_env
         discs.pos = wp.array(pos.reshape(-1, 2), dtype=wp.vec2, device=dev)
-        discs.vel = wp.zeros(n * per_env, dtype=wp.vec2, device=dev)
+        discs.vel = wp.array(vel.reshape(-1, 2), dtype=wp.vec2, device=dev)
         discs.goal = wp.zeros(n * per_env, dtype=wp.vec2, device=dev)
         discs.speed = wp.zeros(n * per_env, dtype=float, device=dev)
         discs.radius = wp.array(radius.ravel(), dtype=float, device=dev)
@@ -513,9 +561,11 @@ class BatchWorld:
             self._sync()
             bodies = list(self._bodies.values())
             self._command.assign(np.array([body.command for body in bodies], dtype=np.float32))
-            self._age.assign(np.array([start - body.command_time - self._dt for body in bodies], dtype=np.float32))
+            self._age.assign(np.array([start - body.command_time for body in bodies], dtype=np.float32))
             n = len(bodies)
             rigid = int(self._dynamics is Dynamics.RIGID)
+            boxes = any(shape.velocity != (0.0, 0.0) for shape in self._box_rows)
+            discs = any(shape.velocity != (0.0, 0.0) for shape in self._disc_rows)
             for _ in range(steps):
                 wp.copy(self._prev, self._twist)
                 wp.launch(
@@ -525,7 +575,11 @@ class BatchWorld:
                     device=self._device,
                 )
                 if n > 1:
-                    wp.launch(_robot_discs, dim=(n, n), inputs=[self._pose, n, self._first_robot, self._discs], device=self._device)
+                    wp.launch(_robot_discs, dim=(n, n), inputs=[self._pose, self._first_robot, self._discs], device=self._device)
+                if boxes:
+                    wp.launch(_drift_boxes, dim=len(self._box_rows), inputs=[self._boxes, self._dt], device=self._device)
+                if discs:
+                    wp.launch(_drift_discs, dim=(n, len(self._disc_rows)), inputs=[self._discs, self._dt], device=self._device)
             self._state = None
         self._drift(steps * self._dt)
         self.time = start + steps * self._dt
@@ -540,10 +594,7 @@ class BatchWorld:
             if shape.segments is None and shape.velocity != (0.0, 0.0):
                 x, y, yaw = shape.pose
                 shape.pose = (x + shape.velocity[0] * seconds, y + shape.velocity[1] * seconds, yaw)
-                if shape.half is not None:
-                    self._boxes = None
-                else:
-                    self._discs = None
+                self._unplaced = True
 
     def _ray_plan(self, requests: Sequence[tuple[str, ScanSpec, np.ndarray, np.ndarray]]) -> _Plan:
         keys = tuple((name, spec, id(beam), id(slope)) for name, spec, beam, slope in requests)

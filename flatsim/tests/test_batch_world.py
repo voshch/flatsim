@@ -220,6 +220,20 @@ def test_moving_box_pushes_a_parked_robot_like_box2d(footprint: list[tuple[float
     assert batch[-1, 3] == pytest.approx(0.5, abs=0.05)
 
 
+def test_box_moving_through_one_long_advance_pushes_the_robot_like_box2d():
+    def scene(world: World) -> np.ndarray:
+        world.add_box('crate', (0.4, 1.0), (-1.0, 0.0, 0.0), (0.0, 0.6))
+        world.add_robot('robot', (0.0, 0.0, 0.0), 0.0, STIFF, radius=0.25)
+        world.move('crate', (-1.0, 0.0, 0.0), velocity=(0.5, 0.0))
+        world.advance(world.time + 3.0)
+        state = world.robot_state('robot')
+        return np.array([state.x, state.y])
+
+    box2d, batch = _both(scene)
+    assert box2d[0] > 0.5
+    assert batch == pytest.approx(box2d, abs=0.03)
+
+
 def test_box_moved_onto_the_robot_pushes_it_out_past_a_ped():
     world = make_world(DT, Dynamics.RIGID, Physics.BATCH)
     world.add_robot('robot', (0.0, 0.0, 0.0), 0.0, STIFF, radius=0.25)

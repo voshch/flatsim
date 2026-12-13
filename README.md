@@ -108,8 +108,8 @@ env per robot, outlines rasterized into a 5 cm grid for contacts and cast
 exactly along their segments, boxes and discs exact, each robot the convex hull
 of its footprint (a disc without one). A blocked robot stops at contact and
 slides along the contact surface, a box moving into a robot pushes it out, peers
-block without shoving as discs of their circumradius, footprint or not, and
-`cast` is not offered.
+block without shoving and show in scans as discs of their circumradius,
+footprint or not, and `cast` is not offered.
 tests/test_batch_world.py holds it against Box2D.
 
 ## World
@@ -208,10 +208,11 @@ The world is usable without ROS: `flatsim.world`, `flatsim.warp_world`,
   every step that fits before `to` and returns how many it took.
 - `add_outline`, `add_box`, `add_disc`, `move`, `remove`, `set_levels`,
   `add_robot`, `command`, `set_robot_pose` mirror the services above.
-- `cast(name, spec)` returns every hit of a `ScanSpec` fan with its z extent,
-  so one cast yields a planar scan and every ring of a 3D lidar. The fan is
-  intersected with the world's segments and circles in one batch, each beam
-  tested only against the shapes its direction can reach.
+- `cast(name, spec)`, on `FlatWorld` and `WarpWorld` only, returns every
+  hit of a `ScanSpec` fan with its z extent, so one cast yields a planar scan
+  and every ring of a 3D lidar. The fan is intersected with the world's
+  segments and circles in one batch, each beam tested only against the shapes
+  its direction can reach.
   `first_many` takes every (robot, fan, beam, slope) at once and returns the
   `first` distances, one launch on Warp, which stops each ray at its first hit.
   `RayHits.first(slope)` is the nearest hit per beam at that elevation, with
@@ -225,7 +226,9 @@ The world is usable without ROS: `flatsim.world`, `flatsim.warp_world`,
   worlds, each a `Robot` on one of the `GridMap`s with its goal, obstacle discs
   and pedestrians, placed by `Episodes`. `reset(mask)`, `set_command`,
   `step(steps)` and `cast` work on all envs at once, and `pose`, `twist`, `goal`,
-  `contact`, `episode` and `ranges` are Warp arrays on its device.
+  `contact` (flagged only with `contacts=True`, the default), `episode` and
+  `ranges` are Warp arrays on its device. `seed(seed)` restarts the episode
+  stream and redraws the maps at the next reset.
 
 The same inputs give byte-identical states and scans.
 
