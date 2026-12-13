@@ -52,7 +52,7 @@ def _lidar(
     slopes = ring_slopes(*vertical)
     plan = _plan(FLIPPED if inverted else UPRIGHT, azimuth, slopes)
     distance = _cast(world, plan, (0.0, 0.0), height, limits[1])
-    return scan_ranges(distance[-1], plan.offset[-1], limits[1]), lidar_cloud(distance[:-1], plan.offset[:-1], *limits), azimuth, slopes
+    return scan_ranges(distance[-1], plan.stretch[-1], limits[1]), lidar_cloud(distance[:-1], plan.offset[:-1], plan.stretch[:-1], *limits), azimuth, slopes
 
 
 def _camera(world: FlatWorld, rpy: str, height: float, near: float, far: float) -> np.ndarray:
@@ -243,10 +243,10 @@ def test_pitched_planar_lidar_returns_hold_their_height_in_the_base_frame():
     azimuth = fan(181, -math.pi / 2, math.pi / 2)
     plan = _plan(rpy, azimuth, ring_slopes(*PLANAR))
     distance = _cast(world, plan, (0.0, 0.0), height, 12.0)
-    ranges = scan_ranges(distance[-1], plan.offset[-1], 12.0)
+    ranges = scan_ranges(distance[-1], plan.stretch[-1], 12.0)
     assert ranges[90] == pytest.approx(3.0 / math.cos(0.1), abs=1e-4)
     assert np.isinf(ranges[[0, -1]]).all()
-    cloud = lidar_cloud(distance[:-1], plan.offset[:-1], 0.08, 12.0)
+    cloud = lidar_cloud(distance[:-1], plan.offset[:-1], plan.stretch[:-1], 0.08, 12.0)
     base = np.stack([cloud['x'], cloud['y'], cloud['z']], axis=1).astype(np.float64) @ _mounted(rpy).T + (0.0, 0.0, height)
     on_floor = np.isclose(base[:, 2], 0.0, atol=1e-4)
     on_wall = np.isclose(base[:, 0], 3.0, atol=1e-4)

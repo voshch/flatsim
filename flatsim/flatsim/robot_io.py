@@ -222,9 +222,10 @@ class RobotIO:
 
     def _publish_rays(self, rays: _Rays, distance: np.ndarray, stamp: builtin_interfaces.msg.Time) -> None:
         if rays.scan is not None:
-            rays.scan.publisher.publish(_laser_scan(rays, scan_ranges(distance[-1], rays.plan.offset[-1], rays.far), rays.scan.frame_id, stamp))
+            rays.scan.publisher.publish(_laser_scan(rays, scan_ranges(distance[-1], rays.plan.stretch[-1], rays.far), rays.scan.frame_id, stamp))
         if rays.cloud is not None:
-            points = (camera_cloud if rays.camera else lidar_cloud)(distance[:-1], rays.plan.offset[:-1], rays.near, rays.far)
+            plan = rays.plan
+            points = camera_cloud(distance[:-1], plan.offset[:-1], rays.near, rays.far) if rays.camera else lidar_cloud(distance[:-1], plan.offset[:-1], plan.stretch[:-1], rays.near, rays.far)
             rays.cloud.publisher.publish(_point_cloud(points, rays.cloud.frame_id, stamp))
 
     def publish_transforms(self, world: World, stamp: builtin_interfaces.msg.Time) -> None:

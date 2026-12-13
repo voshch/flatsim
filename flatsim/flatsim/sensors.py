@@ -22,7 +22,7 @@ def fan(samples: int, min_angle: float, max_angle: float) -> np.ndarray:
 
 @attrs.frozen
 class RayPlan:
-    """Planar fan about the base z axis that carries the rays of a mounted sensor: per (row, column) ray its beam, its rise per meter and its sensor-frame offset per meter along that beam."""
+    """Planar fan about the base z axis that carries the rays of a mounted sensor: per (row, column) ray its beam, its rise per meter, its sensor-frame offset per meter along that beam and that offset's length."""
 
     angle_min: float
     angle_increment: float
@@ -30,6 +30,7 @@ class RayPlan:
     beam: np.ndarray
     slope: np.ndarray
     offset: np.ndarray
+    stretch: np.ndarray
 
 
 def _arc(heading: np.ndarray) -> tuple[float, float]:
@@ -56,7 +57,7 @@ def ray_plan(rotation: np.ndarray, azimuth: np.ndarray, slopes: np.ndarray) -> R
         beam = np.zeros(slopes.shape, dtype=np.intp)
     along = angle_min + step * beam
     offset = np.stack([np.cos(along), np.sin(along), slope], axis=-1) @ rotation
-    return RayPlan(angle_min, step, int(beam.max()) + 1, beam, slope, offset)
+    return RayPlan(angle_min, step, int(beam.max()) + 1, beam, slope, offset, np.linalg.norm(offset, axis=-1))
 
 
 def ring_slopes(samples: int, min_angle: float, max_angle: float) -> np.ndarray:
@@ -66,20 +67,15 @@ def ring_slopes(samples: int, min_angle: float, max_angle: float) -> np.ndarray:
     return np.tan(fan(samples, min_angle, max_angle))[:, None]
 
 
-def slant_range(distance: np.ndarray, offset: np.ndarray) -> np.ndarray:
-    """Range along each ray that travels horizontal `distance` with sensor-frame `offset` per meter."""
-    return distance * np.linalg.norm(offset, axis=-1)
-
-
-def scan_ranges(distance: np.ndarray, offset: np.ndarray, range_max: float) -> np.ndarray:
-    """Slant range per ray of horizontal `distance` along `offset`, inf beyond range_max."""
-    slant = slant_range(distance, offset)
+def scan_ranges(distance: np.ndarray, stretch: np.ndarray, range_max: float) -> np.ndarray:
+    """Slant range per ray of horizontal `distance` with `stretch` meters of range per meter, inf beyond range_max."""
+    slant = distance * stretch
     return np.where(slant <= range_max, slant, np.inf)
 
 
-def lidar_cloud(distance: np.ndarray, offset: np.ndarray, range_min: float, range_max: float) -> np.ndarray:
-    """Sensor-frame LIDAR_POINT per (ring, beam) of horizontal `distance` along `offset` whose slant range lies within [range_min, range_max]."""
-    slant = slant_range(distance, offset)
+def lidar_cloud(distance: np.ndarray, offset: np.ndarray, stretch: np.ndarray, range_min: float, range_max: float) -> np.ndarray:
+    """Sensor-frame LIDAR_POINT per (ring, beam) of horizontal `distance` along `offset` of length `stretch` whose slant range lies within [range_min, range_max]."""
+    slant = distance * stretch
     ring, beam = np.nonzero((slant >= range_min) & (slant <= range_max))
     xyz = distance[ring, beam, None] * offset[ring, beam]
     points = np.zeros(len(xyz), dtype=LIDAR_POINT)
