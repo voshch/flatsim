@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import signal
 import threading
 import time
@@ -106,6 +107,7 @@ class FlatsimServer(rclpy.node.Node):
         self._stop = threading.Event()
         self._clock_publisher = self.create_publisher(rosgraph_msgs.msg.Clock, '/clock', rclpy.qos.QoSProfile(depth=10))
         self._exchange = Rate(self._dt)
+        self._clock_wall = -math.inf
 
         self.create_service(ControlWorld, '~/control_world', self._control_world, qos_profile=_SERVICE_QOS)
         self.create_service(AddFloors, '~/add_floors', self._add_floors, qos_profile=_SERVICE_QOS)
@@ -142,6 +144,7 @@ class FlatsimServer(rclpy.node.Node):
 
     def _publish_clock(self) -> None:
         self._exchange.last_stamp = self.now
+        self._clock_wall = time.monotonic()
         self._clock_publisher.publish(rosgraph_msgs.msg.Clock(clock=stamp_of(self.now)))
 
     def _run(self) -> None:
@@ -152,7 +155,7 @@ class FlatsimServer(rclpy.node.Node):
                     running = not self._paused
                     if running:
                         self._advance(1, False)
-                    else:
+                    elif time.monotonic() - self._clock_wall >= IDLE_CLOCK_PERIOD:
                         self._publish_clock()
             except Exception:
                 if self._stop.is_set() or not self.context.ok():
@@ -166,7 +169,7 @@ class FlatsimServer(rclpy.node.Node):
                     self._stop.wait(delay)
             else:
                 pace.reset()
-                self._stop.wait(IDLE_CLOCK_PERIOD)
+                self._stop.wait(max(self._clock_wall + IDLE_CLOCK_PERIOD - time.monotonic(), 0.0))
 
     def _control_world(self, request: ControlWorld.Request, response: ControlWorld.Response) -> ControlWorld.Response:
         with self._turns.callback():

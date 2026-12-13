@@ -62,7 +62,7 @@ The server publishes `/clock` and nothing else moves time.
   `real_time_factor` sim seconds per wall second, `0` being as fast as it can.
 - Paused, it advances only on `control_world` with `multi_step`, takes exactly
   that many steps before it answers, and returns the sim time it reached. The
-  frozen time keeps going out on `/clock` every 100 ms.
+  frozen time goes out on `/clock` again once 100 ms pass without a clock message.
 - The step link takes the same steps without ROS, on the UNIX seqpacket socket
   `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`. A request is one little-endian
   `uint32` n, the reply a `bool` success and a little-endian `float64` sim time
@@ -143,7 +143,7 @@ depth.
 
 | Topic | Type | Direction |
 | --- | --- | --- |
-| `/clock` | `rosgraph_msgs/Clock` | out, every `ros_dt` of sim time, after each step request, and every 100 ms while paused |
+| `/clock` | `rosgraph_msgs/Clock` | out, every `ros_dt` of sim time, after each step request, and while paused once 100 ms pass without one |
 | `/flatsim/discs` | `flatsim_msgs/DiscFrame` | in, parallel arrays of discs to create or move and the names to remove, applied in order of arrival |
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
