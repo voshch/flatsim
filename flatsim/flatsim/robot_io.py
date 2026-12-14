@@ -185,6 +185,7 @@ class RobotIO:
     rays: list[_Rays]
     imus: list[_Imu]
     bumpers: list[_Bumper]
+    touched: dict[str, Touch] = attrs.field(factory=dict)
 
     def _transforms(self, state: RobotState, stamp: builtin_interfaces.msg.Time) -> tf2_msgs.msg.TFMessage:
         world_to_odom = geometry_msgs.msg.TransformStamped()
@@ -221,9 +222,10 @@ class RobotIO:
 
     def _publish_rays(self, rays: _Rays, distance: np.ndarray, stamp: builtin_interfaces.msg.Time) -> None:
         if rays.scan is not None:
-            rays.scan.publisher.publish(_laser_scan(rays, scan_ranges(distance[-1], rays.plan.offset[-1], rays.far), rays.scan.frame_id, stamp))
+            rays.scan.publisher.publish(_laser_scan(rays, scan_ranges(distance[-1], rays.plan.stretch[-1], rays.far), rays.scan.frame_id, stamp))
         if rays.cloud is not None:
-            points = (camera_cloud if rays.camera else lidar_cloud)(distance[:-1], rays.plan.offset[:-1], rays.near, rays.far)
+            plan = rays.plan
+            points = camera_cloud(distance[:-1], plan.offset[:-1], rays.near, rays.far) if rays.camera else lidar_cloud(distance[:-1], plan.offset[:-1], plan.stretch[:-1], rays.near, rays.far)
             rays.cloud.publisher.publish(_point_cloud(points, rays.cloud.frame_id, stamp))
 
     def publish_transforms(self, world: World, stamp: builtin_interfaces.msg.Time) -> None:
@@ -235,6 +237,11 @@ class RobotIO:
         for rays in due:
             rays.rate.last_stamp = now
         return due
+
+    def gather(self, world: World) -> None:
+        """Keep the touches of a step between exchanges for the next publish."""
+        if self.bumpers:
+            self.touched.update((touch[0], touch) for touch in world.contacts(self.name))
 
     def publish(self, world: World, stamp: builtin_interfaces.msg.Time, every: bool, cast: list[tuple[_Rays, np.ndarray]]) -> None:
         """Publish the robot's state, its cast ray sensors and its other due sensors (all of them with `every`) at the world's time."""
@@ -251,6 +258,9 @@ class RobotIO:
                 imu.output.publisher.publish(_imu_reading(imu, state, stamp))
         if self.bumpers:
             touches = world.contacts(self.name)
+            seen = {touch[0] for touch in touches}
+            touches += [touch for other, touch in self.touched.items() if other not in seen]
+            self.touched.clear()
             for bumper in self.bumpers:
                 if touches or bumper.touching:
                     bumper.output.publisher.publish(_contacts(self.name, touches, state.z, bumper.output.frame_id, stamp))

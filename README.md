@@ -1,9 +1,9 @@
 # flatsim
 
 A 2D physics simulator for mobile robots on ROS 2: planar robots, walls,
-obstacles and pedestrians on Box2D 3 (`pyb2d3`) or on Warp, with ray-cast sensors
+obstacles and pedestrians on Box2D 3 (`pyb2d3`), on Warp or on the batched Warp core, with ray-cast sensors
 and no renderer. One server process owns sim time and steps one world. It is
-driven entirely through ROS services and topics.
+driven through ROS services and topics, and steps also over a UNIX socket.
 
 ## Layout
 
@@ -13,6 +13,8 @@ flatsim/                     this repository
 |   |-- flatsim/
 |   |   |-- world.py         FlatWorld: bodies, outlines, boxes, discs, levels, stepping, batched ray casts, contacts
 |   |   |-- warp_world.py    WarpWorld: the same API with bodies, contacts and ray casts on a Warp device
+|   |   |-- batch.py         BatchSim: the batched training core, many envs stepped and cast by Warp kernels
+|   |   |-- batch_world.py   BatchWorld: the same API on the batched core, one env per robot
 |   |   |-- physics.py       the engine choice, make_world
 |   |   |-- drive.py         DriveModel: per-axis velocity and acceleration limits, gain, lag, traction, pivot, turning radius
 |   |   |-- sensors.py       beam fans, lidar and depth camera point clouds, IMU acceleration
@@ -62,19 +64,31 @@ The server publishes `/clock` and nothing else moves time.
   `real_time_factor` sim seconds per wall second, `0` being as fast as it can.
 - Paused, it advances only on `control_world` with `multi_step`, takes exactly
   that many steps before it answers, and returns the sim time it reached. The
-  frozen time keeps going out on `/clock` every 100 ms.
-- `/clock` follows the last step of every request and, inside a longer one,
-  every step that moves sim time 50 ms past the previous message.
+  frozen time goes out on `/clock` again once 100 ms pass without a clock message.
+- The step link takes the same steps without ROS, on the UNIX seqpacket socket
+  `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`. A request is one little-endian
+  `uint32` n, the reply a `bool` success and a little-endian `float64` sim time
+  (`struct` `<?d`, 9 bytes). n > 0 pauses the world and takes n steps, n = 0
+  only reads the time, a failed step replies `false`. `flatsim_server` binds the
+  socket at start through `StepSocket` of `arena_rclpy_mixins.step_socket`,
+  shared with arena_mujoco, unless `ARENA_STEP_LINK=ros`: it replaces a stale
+  file, waits up to 5 s for a server that still answers on the path to close it
+  and then takes the path over, and removes the path on shutdown only while it
+  still names its own socket. `FlatsimServer(step_socket=path)` binds it at `path`,
+  the default `None` binds none.
+- `/clock` and the robots' messages go out every `ros_dt` of sim time and after the
+  last step of every request, `/clock` also at every pause.
 
 Parameters of the `flatsim` node (launch arguments of the same names):
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `physics_dt` | `0.0333` | Physics step in sim seconds. Fixed at start. |
+| `ros_dt` | `0.02` | Sim seconds between messages, `0` or anything below `physics_dt` = every physics step. Can be set while running. |
 | `real_time_factor` | `1.0` | Pace while unpaused, `0` = unbounded. Can be set while running. |
 | `paused` | `false` | Start paused. Fixed at start, changed through `control_world`. |
 | `dynamics` | `rigid` | `rigid`: walls and obstacles stop or push a robot, pedestrian discs touch it without pushing. `kinematic`: it passes through, contacts are still published. Fixed at start. |
-| `physics` | `auto` | `box2d`, `warp`, or `auto`: `warp` when a CUDA device is visible, else `box2d`. Fixed at start. |
+| `physics` | `auto` | `box2d`, `warp`, `batch`, or `auto`: `warp` when a CUDA device is visible, else `box2d`, never `batch`. `batch` runs on the CUDA device when one is visible, else on the CPU. Fixed at start. |
 
 ## Physics
 
@@ -87,6 +101,16 @@ bit-equal between the two, a run repeats exactly on one device with one engine.
 Warp keeps the nearest 16 hits per beam in `cast` and 64 contact manifolds per robot. The
 first start on a machine compiles the kernels, about a minute, and later starts
 load them from `~/.cache/warp`.
+
+`batch` runs the world on the kernels of `flatsim.batch`, the batched core that
+training steps thousands of envs on, on a CUDA device when one is visible: one
+env per robot, outlines rasterized into a 5 cm grid for contacts and cast
+exactly along their segments, boxes and discs exact, each robot the convex hull
+of its footprint (a disc without one). A blocked robot stops at contact and
+slides along the contact surface, a box moving into a robot pushes it out, peers
+block without shoving and show in scans as discs of their circumradius,
+footprint or not, and `cast` is not offered.
+tests/test_batch_world.py holds it against Box2D.
 
 ## World
 
@@ -131,7 +155,7 @@ depth.
 
 | Topic | Type | Direction |
 | --- | --- | --- |
-| `/clock` | `rosgraph_msgs/Clock` | out, after each step request, every 50 ms of sim time inside one, and every 100 ms while paused |
+| `/clock` | `rosgraph_msgs/Clock` | out, every `ros_dt` of sim time, after each step request, and while paused once 100 ms pass without one |
 | `/flatsim/discs` | `flatsim_msgs/DiscFrame` | in, parallel arrays of discs to create or move and the names to remove, applied in order of arrival |
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
@@ -175,18 +199,20 @@ simulated.
 ## Library
 
 The world is usable without ROS: `flatsim.world`, `flatsim.warp_world`,
-`flatsim.physics`, `flatsim.drive`, `flatsim.sensors` and `flatsim.urdf` import
-only `attrs`, `numpy`, `pyb2d3` and `warp`.
+`flatsim.batch`, `flatsim.batch_world`, `flatsim.physics`, `flatsim.drive`,
+`flatsim.sensors` and `flatsim.urdf` import only `attrs`, `numpy`, `pyb2d3` and
+`warp`.
 
-- `make_world(dt, dynamics, physics)` returns a `FlatWorld` or a `WarpWorld`,
-  which share what follows. They step in whole `dt` steps. `advance(to)` takes
+- `make_world(dt, dynamics, physics)` returns a `FlatWorld`, a `WarpWorld` or a
+  `BatchWorld`, which share what follows. They step in whole `dt` steps. `advance(to)` takes
   every step that fits before `to` and returns how many it took.
 - `add_outline`, `add_box`, `add_disc`, `move`, `remove`, `set_levels`,
   `add_robot`, `command`, `set_robot_pose` mirror the services above.
-- `cast(name, spec)` returns every hit of a `ScanSpec` fan with its z extent,
-  so one cast yields a planar scan and every ring of a 3D lidar. The fan is
-  intersected with the world's segments and circles in one batch, each beam
-  tested only against the shapes its direction can reach.
+- `cast(name, spec)`, on `FlatWorld` and `WarpWorld` only, returns every
+  hit of a `ScanSpec` fan with its z extent, so one cast yields a planar scan
+  and every ring of a 3D lidar. The fan is intersected with the world's
+  segments and circles in one batch, each beam tested only against the shapes
+  its direction can reach.
   `first_many` takes every (robot, fan, beam, slope) at once and returns the
   `first` distances, one launch on Warp, which stops each ray at its first hit.
   `RayHits.first(slope)` is the nearest hit per beam at that elevation, with
@@ -196,6 +222,13 @@ only `attrs`, `numpy`, `pyb2d3` and `warp`.
 - `robot_state` gives pose, body twist and body acceleration, `contacts` the
   entities a robot's shape touches. `DriveModel.encoded` turns a body twist
   into the setpoint it answers to, the twist wheel odometry reads.
+- `flatsim.batch.BatchSim(maps, robot, n_envs)` steps `n_envs` independent
+  worlds, each a `Robot` on one of the `GridMap`s with its goal, obstacle discs
+  and pedestrians, placed by `Episodes`. `reset(mask)`, `set_command`,
+  `step(steps)` and `cast` work on all envs at once, and `pose`, `twist`, `goal`,
+  `contact` (flagged only with `contacts=True`, the default), `episode` and
+  `ranges` are Warp arrays on its device. `seed(seed)` restarts the episode
+  stream and redraws the maps at the next reset.
 
 The same inputs give byte-identical states and scans.
 
@@ -209,7 +242,9 @@ cd src/flatsim/flatsim && python3 -m pytest tests
 The tests of the library run without ROS. The server tests start a
 `flatsim_server` and a probe node in the test process and skip when
 `flatsim_msgs` is not built. They use `/clock` and `/flatsim`, so give them a
-`ROS_DOMAIN_ID` of their own on a shared network.
+`ROS_DOMAIN_ID` of their own on a shared network. `tests/test_step_socket.py`
+covers the steps a server takes for socket requests and binds the socket under
+the test's `tmp_path`, never the per-domain path.
 
 ## License
 
