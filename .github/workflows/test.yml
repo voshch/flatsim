@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: voshch/arena-rclpy-mixins
-          ref: 7d51ab50e4475ca8abf9618e2228d6499c6793ea
+          ref: 379ea3de7e7016fbfab9e282fe50349a957bd181
           path: src/arena_rclpy_mixins
 
       - name: Install dependencies
