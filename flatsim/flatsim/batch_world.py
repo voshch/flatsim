@@ -99,7 +99,7 @@ class _Plan:
 
 
 @wp.kernel
-def _robot_discs(pose: wp.array(dtype=wp.vec3), first: int, discs: Discs):
+def _robot_discs(pose: wp.array[wp.vec3], first: int, discs: Discs):
     i, j = wp.tid()
     discs.pos[i * discs.per_env + first + j] = wp.vec2(pose[j][0], pose[j][1])
 
@@ -440,6 +440,7 @@ class BatchWorld:
             fresh = []
             for name in self._moved:
                 shape = self._shapes[name]
+                assert shape.segments is not None
                 part = _cells(_placed(shape.segments, shape.pose), shape.z, self._span(shape.z), low, width, height, self._resolution)
                 if part is None:
                     self._grid = None
@@ -453,6 +454,7 @@ class BatchWorld:
                     self._maps, (clear,) = _pack_maps([grid], 0.0, dev)
                     self._clear = clear.reshape(height, width)
                 else:
+                    assert self._clear is not None
                     clear = _closer(self._clear, grid.occupied, np.concatenate(fresh), width)
                     self._grid = attrs.evolve(grid, clearance=clear)
                     self._maps, _ = _pack_maps([self._grid], 0.0, dev)
@@ -460,12 +462,12 @@ class BatchWorld:
         self._moved.clear()
         self._freed = False
         if self._grid is None:
-            outlines = {name: shape for name, shape in self._shapes.items() if shape.segments is not None}
-            placed = {name: _placed(shape.segments, shape.pose) for name, shape in outlines.items()}
+            placed = {name: _placed(shape.segments, shape.pose) for name, shape in self._shapes.items() if shape.segments is not None}
             low, width, height = _frame(np.concatenate(list(placed.values())) if placed else np.zeros((0, 2, 2)), self._resolution)
             self._parts = {}
-            for name, shape in outlines.items():
-                part = _cells(placed[name], shape.z, self._span(shape.z), low, width, height, self._resolution)
+            for name, segments in placed.items():
+                shape = self._shapes[name]
+                part = _cells(segments, shape.z, self._span(shape.z), low, width, height, self._resolution)
                 assert part is not None
                 self._parts[name] = part
             self._grid = _compose(list(self._parts.values()), low, width, height, self._resolution, None)
@@ -486,7 +488,7 @@ class BatchWorld:
         if self._discs is None:
             self._discs = self._pack_discs()
         if self._unplaced:
-            self._place()
+            self._place(self._boxes, self._discs)
             self._unplaced = False
         key = tuple(1 << self.level(body.z) for body in self._bodies.values())
         if key != self._bits_key:
@@ -495,19 +497,19 @@ class BatchWorld:
         if len(self._bodies):
             wp.launch(_robot_discs, dim=(len(self._bodies), len(self._bodies)), inputs=[self._pose, self._first_robot, self._discs], device=dev)
 
-    def _place(self) -> None:
+    def _place(self, boxes: Boxes, discs: Discs) -> None:
         """Write the host poses and velocities of boxes and discs into their packed arrays."""
         if self._box_rows:
             pose = np.array([shape.pose for shape in self._box_rows])
-            self._boxes.center.assign(pose[:, :2].astype(np.float32))
-            self._boxes.axis.assign(np.stack([np.cos(pose[:, 2]), np.sin(pose[:, 2])], axis=1).astype(np.float32))
-            self._boxes.velocity.assign(np.array([shape.velocity for shape in self._box_rows], dtype=np.float32))
+            boxes.center.assign(pose[:, :2].astype(np.float32))
+            boxes.axis.assign(np.stack([np.cos(pose[:, 2]), np.sin(pose[:, 2])], axis=1).astype(np.float32))
+            boxes.velocity.assign(np.array([shape.velocity for shape in self._box_rows], dtype=np.float32))
         if self._disc_rows:
-            self._discs.pos.assign(self._disc_column([shape.pose[:2] for shape in self._disc_rows]))
-            self._discs.vel.assign(self._disc_column([shape.velocity for shape in self._disc_rows]))
+            discs.pos.assign(self._disc_column([shape.pose[:2] for shape in self._disc_rows], discs.per_env))
+            discs.vel.assign(self._disc_column([shape.velocity for shape in self._disc_rows], discs.per_env))
 
-    def _disc_column(self, values: list[tuple[float, ...]]) -> np.ndarray:
-        out = np.zeros((max(1, len(self._bodies)), self._discs.per_env, 2), dtype=np.float32)
+    def _disc_column(self, values: list[tuple[float, ...]], per_env: int) -> np.ndarray:
+        out = np.zeros((max(1, len(self._bodies)), per_env, 2), dtype=np.float32)
         out[:, : len(values)] = values
         return out.reshape(-1, 2)
 
