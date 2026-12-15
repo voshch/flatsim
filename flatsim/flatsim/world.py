@@ -25,6 +25,7 @@ _WALL = 1
 _DISC = 2
 _ROBOT = 4
 _QUERY = 8
+_OBJECT = 16
 _LEVEL_EPS = 1e-3
 _STEP_EPS = 1e-4
 _LINEAR_SLOP = 0.005  # Box2D returns an invalid shape for a segment no longer than this
@@ -33,6 +34,8 @@ _MAX_HULL = 8
 _CONTACT_MARGIN = 0.01
 _ARC_EPS = 1e-9
 _BOX_EDGES = [1, 2, 3, 0]
+_OBJECT_LINEAR_DAMPING = 5.0
+_OBJECT_ANGULAR_DAMPING = 5.0
 
 
 @attrs.frozen
@@ -99,6 +102,9 @@ class _Entity:
     levels: range = range(0)
     bodies: list[b2.Body] = attrs.field(factory=list)
     shapes: list[b2.Shape] = attrs.field(factory=list)
+    hull: b2.Hull | None = None
+    local: np.ndarray | None = None
+    density: float = 0.0
 
 
 @attrs.define
@@ -342,15 +348,38 @@ def _spaced(ring: Sequence[Point]) -> list[Point]:
     return kept
 
 
-_WALL_FILTER = b2.make_filter(category_bits=_WALL, mask_bits=_WALL | _DISC | _ROBOT | _QUERY)
+_WALL_FILTER = b2.make_filter(category_bits=_WALL, mask_bits=_WALL | _DISC | _ROBOT | _OBJECT | _QUERY)
 _DISC_FILTER = b2.make_filter(category_bits=_DISC, mask_bits=_WALL | _DISC | _QUERY)
-_ROBOT_FILTER = b2.make_filter(category_bits=_ROBOT, mask_bits=_WALL | _ROBOT | _QUERY)
+_ROBOT_FILTER = b2.make_filter(category_bits=_ROBOT, mask_bits=_WALL | _ROBOT | _OBJECT | _QUERY)
+_OBJECT_FILTER = b2.make_filter(category_bits=_OBJECT, mask_bits=_WALL | _ROBOT | _OBJECT | _QUERY)
 
 
 def _new_world() -> b2.World:
     world = b2.World(gravity=(0.0, 0.0))
     world.sleeping_enabled = False
     return world
+
+
+def _convex(points: np.ndarray) -> np.ndarray:
+    """Counter-clockwise convex hull of `points`, the corners cutting the least area dropped down to _MAX_HULL."""
+    ordered = sorted({(float(x), float(y)) for x, y in points})
+    if len(ordered) < 3:
+        return np.array(ordered, dtype=np.float64).reshape(-1, 2)
+
+    def chain(sequence: list[Point]) -> list[Point]:
+        kept: list[Point] = []
+        for point in sequence:
+            while len(kept) >= 2 and (kept[-1][0] - kept[-2][0]) * (point[1] - kept[-2][1]) - (kept[-1][1] - kept[-2][1]) * (point[0] - kept[-2][0]) <= 0.0:
+                kept.pop()
+            kept.append(point)
+        return kept[:-1]
+
+    corners = np.array(chain(ordered) + chain(ordered[::-1]), dtype=np.float64).reshape(-1, 2)
+    while len(corners) > _MAX_HULL:
+        before, after = np.roll(corners, 1, axis=0), np.roll(corners, -1, axis=0)
+        cut = np.abs((corners[:, 0] - before[:, 0]) * (after[:, 1] - before[:, 1]) - (corners[:, 1] - before[:, 1]) * (after[:, 0] - before[:, 0]))
+        corners = np.delete(corners, int(np.argmin(cut)), axis=0)
+    return corners
 
 
 def _robot_hull(footprint: Sequence[Point] | None) -> b2.Hull | None:
@@ -490,13 +519,18 @@ class FlatWorld:
         rotation = b2.Rot(entity.pose[2])
         for shape in entity.shapes:
             del self._owners[shape.id]
+        dynamic = entity.hull is not None
+        if dynamic and entity.bodies:
+            rotation = b2.Rot(entity.bodies[0].angle)
         for body in entity.bodies:
             body.destroy()
         entity.levels = self._span(entity.z)
         entity.bodies, entity.shapes = [], []
-        for level in entity.levels:
+        for level in entity.levels[:1] if dynamic else entity.levels:
             world = self._worlds[level]
-            if entity.segments is not None:
+            if dynamic:
+                body = self._object_body(world, entity, position, rotation)
+            elif entity.segments is not None:
                 body = world.create_static_body(position=(0.0, 0.0))
                 shape_def = b2.shape_def(filter=_WALL_FILTER)
                 for start, end in entity.segments:
@@ -523,6 +557,19 @@ class FlatWorld:
             self._owners[shape.id] = name
 
     @staticmethod
+    def _object_body(world: b2.World, entity: _Entity, position: Point, rotation: b2.Rot) -> b2.Body:
+        body = world.create_dynamic_body(position=position)
+        body.set_transform(b2.Vec2(*position), rotation)
+        body.linear_damping = _OBJECT_LINEAR_DAMPING
+        body.angular_damping = _OBJECT_ANGULAR_DAMPING
+        shape_def = b2.shape_def(density=entity.density, filter=_OBJECT_FILTER)
+        material = shape_def.material
+        material.friction = 0.0
+        shape_def.material = material
+        entity.shapes.append(body.create_polygon_shape(shape_def, b2.polygon(hull=entity.hull)))
+        return body
+
+    @staticmethod
     def _kinematic(world: b2.World, entity: _Entity, position: Point, rotation: b2.Rot) -> b2.Body:
         body = world.create_kinematic_body(position=position)
         body.set_transform(b2.Vec2(*position), rotation)
@@ -530,8 +577,11 @@ class FlatWorld:
             body.linear_velocity = entity.velocity
         return body
 
-    def add_outline(self, name: str, rings: Sequence[Sequence[Point]], z: tuple[float, float]) -> None:
-        """Static obstacle whose closed rings become two-sided segments."""
+    def add_outline(self, name: str, rings: Sequence[Sequence[Point]], z: tuple[float, float], dynamic: tuple[float, Pose2D] | None = None) -> None:
+        """Static obstacle whose closed rings become two-sided segments, or with `dynamic` (mass, origin) one rigid body on the convex hull of the rings."""
+        if dynamic is not None:
+            self._add_object(name, rings, z, *dynamic)
+            return
         self.remove(name)
         segments: list[tuple[Point, Point]] = []
         for ring in map(_spaced, rings):
@@ -545,6 +595,26 @@ class FlatWorld:
         self._own(name)
         self._place(name, entity)
         self._static = None
+
+    def _add_object(self, name: str, rings: Sequence[Sequence[Point]], z: tuple[float, float], mass: float, pose: Pose2D) -> None:
+        points = np.array([point for ring in rings for point in ring], dtype=np.float64).reshape(-1, 2)
+        cos, sin = math.cos(pose[2]), math.sin(pose[2])
+        local = (points - (pose[0], pose[1])) @ np.array([[cos, -sin], [sin, cos]])
+        corners = _convex(local)
+        hull = b2.compute_hull(corners.astype(np.float32)) if len(corners) >= 3 else None
+        if hull is None or not 3 <= hull.count <= _MAX_HULL:
+            raise ValueError(f'outline {name!r} has no convex hull of at most {_MAX_HULL} corners')
+        vertices = _ccw(np.asarray(b2.polygon(hull=hull).vertices, dtype=np.float64).reshape(-1, 2))
+        area = abs(np.sum(vertices[:, 0] * np.roll(vertices[:, 1], -1) - np.roll(vertices[:, 0], -1) * vertices[:, 1])) / 2.0
+        self.remove(name)
+        entity = _Entity(z, pose=(float(pose[0]), float(pose[1]), float(pose[2])), hull=hull, local=vertices, density=float(mass) / float(area))
+        self._entities[name] = entity
+        self._own(name)
+        self._place(name, entity)
+
+    def entity_poses(self) -> dict[str, Pose2D]:
+        """Pose of every dynamic outline."""
+        return {name: (entity.bodies[0].position.x, entity.bodies[0].position.y, entity.bodies[0].angle) for name, entity in self._entities.items() if entity.hull is not None}
 
     def add_box(self, name: str, size: Point, pose: Pose2D, z: tuple[float, float]) -> None:
         """Kinematic box of full extents `size`, centered on `pose`."""
@@ -736,7 +806,9 @@ class FlatWorld:
         segments = list(self._resting_boxes())
         circles: list[tuple[np.ndarray, float, int, range]] = []
         for name, entity in self._entities.items():
-            if entity.corners is not None and entity.drifting:
+            if entity.local is not None:
+                segments.append((_edges_of(_placed(entity.local, entity.bodies[0].transform)), True, self._uids[name], entity.levels))
+            elif entity.corners is not None and entity.drifting:
                 segments.append((_edges_of(_placed(entity.corners, entity.bodies[0].transform)), True, self._uids[name], entity.levels))
             elif entity.corners is None and entity.segments is None:
                 position = entity.bodies[0].position
@@ -807,7 +879,7 @@ class FlatWorld:
         box = robot.body.compute_aabb()
         query = b2.QueryFilter()
         query.category_bits = _QUERY
-        query.mask_bits = _WALL | _DISC | _ROBOT
+        query.mask_bits = _WALL | _DISC | _ROBOT | _OBJECT
         found: list[b2.Shape] = []
         self._worlds[robot.level].overlap_aabb(b2.aabb((box.lower_bound.x - margin, box.lower_bound.y - margin), (box.upper_bound.x + margin, box.upper_bound.y + margin)), found.append, query)
         core, radius = _core(robot.shape)

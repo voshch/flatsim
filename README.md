@@ -112,6 +112,9 @@ block without shoving and show in scans as discs of their circumradius,
 footprint or not, and `cast` is not offered.
 tests/test_batch_world.py holds it against Box2D.
 
+Dynamic outlines (see World) need `box2d`. `warp` and `batch` place them static
+and log one warning per process.
+
 ## World
 
 The server keeps one world. Names are unique across
@@ -121,7 +124,16 @@ that `delete_prefix` removes one setup whole.
 
 Entities, each with a z extent `[z_min, z_max]`:
 
-- outlines: static closed rings, each edge a two-sided wall segment
+- outlines: static closed rings, each edge a two-sided wall segment. An
+  outline with `dynamic` set is one rigid body instead: its origin is
+  `(x, y, yaw)` in map coordinates, its shape the convex hull of all ring
+  vertices (at most 8 corners, the least area cutting ones dropped), its
+  density set so the body weighs `mass` kg, and a `mass` of 0 or less is
+  refused. It collides with robots, walls, static outlines and other dynamic
+  outlines, not with discs, has no friction and a linear and angular damping of
+  5 per second so a pushed object stops within about a second, and shows in
+  scans where it is. Its pose goes out on `/flatsim/object_poses`. Only
+  `box2d` steps it.
 - boxes: rectangles placed by messages on `/flatsim/poses`
 - discs: circles with a velocity, the shape of a pedestrian
 
@@ -158,6 +170,7 @@ depth.
 | `/clock` | `rosgraph_msgs/Clock` | out, every `ros_dt` of sim time, after each step request, and while paused once 100 ms pass without one |
 | `/flatsim/discs` | `flatsim_msgs/DiscFrame` | in, parallel arrays of discs to create or move and the names to remove, applied in order of arrival |
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
+| `/flatsim/object_poses` | `tf2_msgs/TFMessage` | out, reliable, depth 10: `world` to each dynamic outline by its name, sent after a step when the body moved more than 1e-4 m or rad and 0.03 s of sim time passed since its last send, at the latest every 1 s, at once for a new body, nothing without dynamic outlines |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
 | `<robot_namespace>/odom` | `nav_msgs/Odometry` | out, every step |
 | `<robot_namespace>/joint_states` | `sensor_msgs/JointState` | out, every step, the movable joints of the URDF at zero except those of a mock ros2_control block |
