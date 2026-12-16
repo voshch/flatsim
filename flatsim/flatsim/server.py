@@ -11,6 +11,7 @@ import traceback
 from collections.abc import Iterator
 
 import builtin_interfaces.msg
+import geometry_msgs.msg
 import rclpy
 import rclpy.executors
 import rclpy.node
@@ -18,6 +19,7 @@ import rclpy.parameter
 import rclpy.qos
 import rclpy.signals
 import rosgraph_msgs.msg
+import tf2_msgs.msg
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.step_socket import OnExecutor, enabled, serve, socket_path
 
@@ -34,6 +36,11 @@ IDLE_CLOCK_PERIOD = 0.1
 _TOPIC_QUEUE = 100
 _SERVICE_QOS = rclpy.qos.QoSProfile(depth=100)
 _NANO = 1_000_000_000
+_OBJECT_POSES_TOPIC = '/flatsim/object_poses'
+_OBJECT_MOVE_EPS = 1e-4
+_OBJECT_MIN_PERIOD = 0.03
+_OBJECT_MAX_PERIOD = 1.0
+_TIME_EPS = 1e-9
 
 
 def stamp_of(seconds: float) -> builtin_interfaces.msg.Time:
@@ -107,6 +114,8 @@ class FlatsimServer(rclpy.node.Node):
         self._stop = threading.Event()
         self._clock_publisher = self.create_publisher(rosgraph_msgs.msg.Clock, '/clock', rclpy.qos.QoSProfile(depth=10))
         self._exchange = Rate(self._dt)
+        self._object_poses = self.create_publisher(tf2_msgs.msg.TFMessage, _OBJECT_POSES_TOPIC, rclpy.qos.QoSProfile(depth=10, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE))
+        self._objects_sent: dict[str, tuple[float, float, float, float]] = {}
         self._clock_wall = -math.inf
 
         self.create_service(ControlWorld, '~/control_world', self._control_world, qos_profile=_SERVICE_QOS)
@@ -139,8 +148,34 @@ class FlatsimServer(rclpy.node.Node):
             now = self.now
             due = self._exchange.due(now) or (requested and not left)
             self._scene.advance(now, stamp_of(now), due)
+            self._publish_objects(now)
             if due:
                 self._publish_clock()
+
+    def _publish_objects(self, now: float) -> None:
+        poses = self._scene.entity_poses()
+        self._objects_sent = {name: sent for name, sent in self._objects_sent.items() if name in poses}
+        stamp = stamp_of(now)
+        transforms = []
+        for name, (x, y, yaw) in poses.items():
+            sent = self._objects_sent.get(name)
+            if sent is not None:
+                elapsed = now - sent[3]
+                moved = math.hypot(x - sent[0], y - sent[1]) > _OBJECT_MOVE_EPS or abs(math.remainder(yaw - sent[2], math.tau)) > _OBJECT_MOVE_EPS
+                if elapsed < _OBJECT_MAX_PERIOD - _TIME_EPS and not (moved and elapsed >= _OBJECT_MIN_PERIOD - _TIME_EPS):
+                    continue
+            self._objects_sent[name] = (x, y, yaw, now)
+            transform = geometry_msgs.msg.TransformStamped()
+            transform.header.stamp = stamp
+            transform.header.frame_id = 'world'
+            transform.child_frame_id = name
+            transform.transform.translation.x = x
+            transform.transform.translation.y = y
+            transform.transform.rotation.z = math.sin(yaw / 2.0)
+            transform.transform.rotation.w = math.cos(yaw / 2.0)
+            transforms.append(transform)
+        if transforms:
+            self._object_poses.publish(tf2_msgs.msg.TFMessage(transforms=transforms))
 
     def _publish_clock(self) -> None:
         self._exchange.last_stamp = self.now

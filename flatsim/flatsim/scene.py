@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import typing
 from collections.abc import Callable, Collection
 
 from flatsim.params import Dynamics, Physics
 from flatsim.physics import make_world
 from flatsim.robot_io import RobotIO, open_robot
-from flatsim.world import Twist2D
+from flatsim.world import FlatWorld, Pose2D, Twist2D
 
 if typing.TYPE_CHECKING:
     import builtin_interfaces.msg
@@ -16,6 +17,8 @@ if typing.TYPE_CHECKING:
 
     from flatsim_msgs.msg import Box, DiscFrame, EntityPose, Floor, Outline
     from flatsim_msgs.srv import SpawnRobot
+
+_log = logging.getLogger(__name__)
 
 
 class Scene:
@@ -25,6 +28,7 @@ class Scene:
         self.world = make_world(dt, dynamics, physics)
         self.robots: dict[str, RobotIO] = {}
         self._floors: dict[str, float] = {}
+        self._warned = False
 
     def _entity(self, name: str) -> bool:
         return name in self.world and name not in self.robots
@@ -42,8 +46,22 @@ class Scene:
 
     def add_outlines(self, outlines: Collection[Outline]) -> None:
         self._free([outline.name for outline in outlines])
+        invalid = [outline.name for outline in outlines if outline.dynamic and not outline.mass > 0.0]
+        if invalid:
+            raise ValueError(f'{invalid} are dynamic outlines without a positive mass')
         for outline in outlines:
-            self.world.add_outline(outline.name, [list(zip(ring.x, ring.y, strict=True)) for ring in outline.rings], (outline.z_min, outline.z_max))
+            rings = [list(zip(ring.x, ring.y, strict=True)) for ring in outline.rings]
+            if outline.dynamic and isinstance(self.world, FlatWorld):
+                self.world.add_outline(outline.name, rings, (outline.z_min, outline.z_max), (outline.mass, (outline.x, outline.y, outline.yaw)))
+                continue
+            if outline.dynamic and not self._warned:
+                self._warned = True
+                _log.warning('%s has no dynamic outlines, placing them static', type(self.world).__name__)
+            self.world.add_outline(outline.name, rings, (outline.z_min, outline.z_max))
+
+    def entity_poses(self) -> dict[str, Pose2D]:
+        """Pose of every dynamic outline."""
+        return self.world.entity_poses() if isinstance(self.world, FlatWorld) else {}
 
     def spawn_boxes(self, boxes: Collection[Box]) -> None:
         self._free([box.name for box in boxes])

@@ -489,3 +489,25 @@ def test_outline_drops_edges_box2d_refuses_and_moves_again():
     assert sorted(world._owners) == sorted(shape.id for shape in shapes)
     assert world.remove('lid')
     assert world._owners == {}
+
+
+def test_a_rigid_robot_pushes_a_dynamic_outline_and_its_pose_is_listed_while_static_ones_are_not():
+    world = make_world(DT, Dynamics.RIGID, physics=Physics.BOX2D)
+    world.add_outline('crate', [[(1.8, -0.2), (2.2, -0.2), (2.2, 0.2), (1.8, 0.2)]], (0.0, 0.4), dynamic=(0.5, (2.0, 0.0, 0.0)))
+    world.add_outline('shelf', [[(0.0, 3.0), (1.0, 3.0), (1.0, 3.5), (0.0, 3.5)]], (0.0, 2.0))
+    world.add_robot('robot', (0.0, 0.0, 0.0), 0.0, FREE, footprint=SQUARE)
+    assert world.entity_poses() == {'crate': pytest.approx((2.0, 0.0, 0.0))}
+    for i in range(1, 11):
+        world.command('robot', (1.0, 0.0, 0.0))
+        world.advance(i * 0.4)
+    x, y, _ = world.entity_poses()['crate']
+    assert x > 3.5
+    assert abs(y) < 0.2
+    world.remove('crate')
+    assert world.entity_poses() == {}
+
+
+def test_a_dynamic_outline_without_a_convex_hull_is_refused():
+    world = make_world(DT, Dynamics.RIGID, physics=Physics.BOX2D)
+    with pytest.raises(ValueError, match='has no convex hull'):
+        world.add_outline('wire', [[(0.0, 0.0), (1.0, 0.0)]], (0.0, 0.4), dynamic=(0.5, (0.5, 0.0, 0.0)))
