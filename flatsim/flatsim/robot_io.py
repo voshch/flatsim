@@ -174,6 +174,7 @@ class RobotIO:
 
     name: str
     drive: DriveModel
+    true_odom: bool
     world_frame: str
     odom_frame: str
     base_frame: str
@@ -212,7 +213,8 @@ class RobotIO:
         odom.pose.pose.position.y = state.y
         odom.pose.pose.position.z = state.z
         odom.pose.pose.orientation = _yaw_quaternion(state.yaw)
-        odom.twist.twist.linear.x, odom.twist.twist.linear.y, odom.twist.twist.angular.z = self.drive.encoded((state.vx, state.vy, state.wz))
+        twist = (state.vx, state.vy, state.wz)
+        odom.twist.twist.linear.x, odom.twist.twist.linear.y, odom.twist.twist.angular.z = twist if self.true_odom else self.drive.encoded(twist)
         return odom
 
     def _joint_state(self, stamp: builtin_interfaces.msg.Time) -> sensor_msgs.msg.JointState:
@@ -381,6 +383,7 @@ def open_robot(node: rclpy.node.Node, request: SpawnRobot.Request, dt: float, on
         return RobotIO(
             name=request.name,
             drive=drive_model(request.drive),
+            true_odom=request.true_odom,
             world_frame=request.world_frame or DEFAULT_WORLD_FRAME,
             odom_frame=request.frame_prefix + request.odom_frame,
             base_frame=request.frame_prefix + request.base_frame,

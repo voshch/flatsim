@@ -12,6 +12,7 @@ float64 yaw           # rad
 Ring footprint        # convex hull in the base frame, empty = disc
 float64 radius        # disc radius without a footprint, m
 DriveModel drive
+bool true_odom        # odom twist of the body instead of the wheels
 string urdf           # robot description, read for joints and sensors
 SensorSpec[] sensors
 ---
