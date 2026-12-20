@@ -28,6 +28,7 @@ class Scene:
         self.world = make_world(dt, dynamics, physics)
         self.robots: dict[str, RobotIO] = {}
         self._floors: dict[str, float] = {}
+        self._disc_radii: dict[str, float] = {}
         self._warned = False
 
     def _entity(self, name: str) -> bool:
@@ -103,8 +104,9 @@ class Scene:
             if name in self.robots:
                 continue
             extent = (z_min, z_max)
-            if name not in self.world:
+            if name not in self.world or self._disc_radii.get(name) != radius:
                 self.world.add_disc(name, radius, (x, y), extent)
+                self._disc_radii[name] = radius
             self.world.move(name, (x, y, 0.0), velocity=(vx, vy), z=extent)
         self.delete(discs.removed)
 

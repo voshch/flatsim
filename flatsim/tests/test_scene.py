@@ -89,3 +89,27 @@ def test_bumper_drops_a_latched_touch_when_the_robot_is_moved(physics: str) -> N
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+@pytest.mark.parametrize('physics', ['box2d', 'warp', 'batch'])
+def test_a_disc_takes_the_radius_of_its_latest_frame(physics: str) -> None:
+    pytest.importorskip('flatsim_msgs')
+    from flatsim_msgs.msg import DiscFrame
+
+    from flatsim.drive import Axis, DriveModel
+    from flatsim.params import Dynamics, Physics
+    from flatsim.scene import Scene
+    from flatsim.world import ScanSpec
+
+    scene = Scene(DT, Dynamics.KINEMATIC, Physics(physics))
+    scene.world.add_robot('robot', (0.0, 0.0, 0.0), 0.0, DriveModel(linear=Axis(-1.0, 1.0), lateral=Axis(0.0, 0.0), angular=Axis(-2.0, 2.0)))
+    ahead = ScanSpec(mount=(0.0, 0.0, 0.0), angle_min=0.0, angle_increment=0.1, beams=1, range_min=0.0, range_max=12.0, height=0.5)
+
+    def gap(radius: float) -> float:
+        scene.update_discs(DiscFrame(name=['ped'], radius=[radius], x=[2.0], y=[0.0], vx=[0.0], vy=[0.0], z_min=[0.0], z_max=[1.8]))
+        scene.world.advance(DT)
+        return float(scene.world.scan('robot', ahead)[0])
+
+    assert gap(0.3) == pytest.approx(1.7, abs=1e-4)
+    assert gap(0.25) == pytest.approx(1.75, abs=1e-4)
+    assert gap(0.25) == pytest.approx(1.75, abs=1e-4)
