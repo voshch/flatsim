@@ -45,3 +45,18 @@ def test_drive_model_message_keeps_every_field() -> None:
         min_turning_radius=0.74,
     )
     assert drive_model(msg) == DriveModel(Axis(-2.0, 2.0, 20.0), Axis(0.0, 0.0), Axis(-4.0, 4.0, 25.0), (1.0, 1.0, 1.36), 0.1, 7.85, 0.131, 0.25, 0.74)
+
+
+@pytest.mark.parametrize(('true_odom', 'turn'), [(False, 1.0), (True, 2.0)])
+def test_true_odom_reads_the_body_twist_and_not_the_wheels(true_odom: bool, turn: float) -> None:
+    pytest.importorskip('flatsim_msgs')
+    from builtin_interfaces.msg import Time
+
+    from flatsim.drive import DriveModel
+    from flatsim.robot_io import RobotIO
+    from flatsim.world import RobotState
+
+    io = RobotIO('bot', DriveModel(gain=(1.0, 1.0, 2.0)), true_odom, 'map', 'odom', 'base_link', [], None, None, None, None, [], [], [])
+    state = RobotState(x=0.0, y=0.0, z=0.0, yaw=0.0, vx=0.5, vy=0.0, wz=2.0)
+    twist = io._odometry(state, Time()).twist.twist
+    assert (twist.linear.x, twist.angular.z) == (0.5, turn)

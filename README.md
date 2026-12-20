@@ -172,7 +172,7 @@ depth.
 | `/flatsim/poses` | `flatsim_msgs/EntityPoses` | in, new poses of boxes and discs, unknown names ignored |
 | `/flatsim/object_poses` | `tf2_msgs/TFMessage` | out, reliable, depth 10: `world` to each dynamic outline by its name, sent after a step when the body moved more than 1e-4 m or rad and 0.03 s of sim time passed since its last send, at the latest every 1 s, at once for a new body, nothing without dynamic outlines |
 | `<robot_namespace>/cmd_vel` | `geometry_msgs/Twist` | in, the body twist command |
-| `<robot_namespace>/odom` | `nav_msgs/Odometry` | out, every step |
+| `<robot_namespace>/odom` | `nav_msgs/Odometry` | out, every step, the true pose with the wheel reading of the twist, or the body's twist with `true_odom` in the spawn request |
 | `<robot_namespace>/joint_states` | `sensor_msgs/JointState` | out, every step, the movable joints of the URDF at zero except those of a mock ros2_control block |
 | `tf_topic` of the spawn request | `tf2_msgs/TFMessage` | out, every step: `world_frame` to odom (identity) and odom to base |
 | `topic` of each sensor | see below | out, at the sensor's update rate |
