@@ -164,7 +164,7 @@ def _contacts(name: str, touches: list[Touch], z: float, frame_id: str, stamp: b
         contact.collision2.name = other
         contact.positions = [geometry_msgs.msg.Vector3(x=point[0], y=point[1], z=z)]
         contact.normals = [geometry_msgs.msg.Vector3(x=normal[0], y=normal[1])]
-        contacts.contacts.append(contact)  # pyright: ignore[reportAttributeAccessIssue]
+        contacts.contacts.append(contact)
     return contacts
 
 
@@ -320,7 +320,7 @@ class _Opener:
             near, far, rate = camera.near, camera.far, block.update_rate
             laserscan = None
         elif block is None and laserscan is not None and laserscan.fan:
-            beams = laserscan.fan[0]  # pyright: ignore[reportIndexIssue]
+            beams = laserscan.fan[0]
             azimuth = beams.angle_min + beams.angle_increment * np.arange(beams.beams)
             slopes = ring_slopes(1, 0.0, 0.0)
             near, far, rate = 0.0, beams.range_max, beams.update_rate or None

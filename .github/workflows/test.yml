@@ -2,14 +2,14 @@ name: test
 
 on:
   push:
-    branches: [jazzy]
+    branches: [lyrical]
   pull_request:
 
 jobs:
   pytest:
     runs-on: ubuntu-latest
     container:
-      image: ros:jazzy
+      image: ros:lyrical
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: voshch/arena-rclpy-mixins
-          ref: 379ea3de7e7016fbfab9e282fe50349a957bd181
+          ref: 52ec2a0797a701e085f4572e1b7b0fad8890fcbf
           path: src/arena_rclpy_mixins
 
       - name: Install dependencies
@@ -32,13 +32,13 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/lyrical/setup.bash
           colcon build --packages-up-to flatsim
 
       - name: Run pytest
         shell: bash
         working-directory: src/flatsim/flatsim
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/lyrical/setup.bash
           source ../../../install/setup.bash
           pytest tests
