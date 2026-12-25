@@ -127,6 +127,9 @@ class Robot:
     def stamp(self) -> float:
         return seconds(self.odom[-1].header.stamp) if self.odom else -math.inf
 
+    def heard(self) -> int:
+        return sum(len(messages) for messages in (self.odom, self.tf, self.joints, self.scans, self.rear, self.clouds, self.depth, self.imu, self.bumps))
+
     def command(self, x: float = 0.0, wz: float = 0.0) -> None:
         """Send a twist and give the server time to take it."""
         import geometry_msgs.msg
@@ -145,6 +148,7 @@ class Bench:
 
         self.server = server
         self.probe = probe
+        self.robots: list[Robot] = []
         self.clock: list[float] = []
         probe.create_subscription(Clock, '/clock', lambda msg: self.clock.append(seconds(msg.clock)), 1000)
         self.discs = probe.create_publisher(DiscFrame, '/flatsim/discs', 100)
@@ -232,6 +236,7 @@ class Bench:
     def spawn(self, name: str = 'testbot', **pose: float) -> Robot:
         """Spawn a testbot and wait until the probe hears all of its topics."""
         robot = Robot(self, name)
+        self.robots.append(robot)
         response = self.call('spawn_robot', robot.request(**pose))
         assert response.success, response.message
         deadline = time.monotonic() + 10.0
@@ -243,7 +248,28 @@ class Bench:
 
     def settle(self, robot: Robot, time_reached: float) -> None:
         until(lambda: robot.stamp() >= time_reached - 1e-6, 5.0, f'odom at {time_reached:.3f}')
-        time.sleep(0.05)
+        self.drain()
+
+    def drain(self) -> None:
+        """Take in every robot message the server has published so far."""
+        from rclpy.duration import Duration
+
+        for publisher in list(self.server.publishers):
+            assert publisher.wait_for_all_acked(Duration(seconds=5.0)), f'the probe did not acknowledge {publisher.topic_name} within 5 s'
+        executor = self.probe.executor
+        drained = threading.Event()
+        last = [-1]
+
+        def check() -> None:
+            heard = sum(robot.heard() for robot in self.robots)
+            if heard == last[0]:
+                drained.set()
+                return
+            last[0] = heard
+            executor.create_task(check)
+
+        executor.create_task(check)
+        assert drained.wait(5.0), 'the probe kept taking robot messages for 5 s'
 
 
 @pytest.fixture(params=['box2d', 'warp', 'batch'])
