@@ -5,6 +5,15 @@ obstacles and pedestrians on Box2D 3 (`pyb2d3`), on Warp or on the batched Warp 
 and no renderer. One server process owns sim time and steps one world. It is
 driven through ROS services and topics, and steps also over a UNIX socket.
 
+![Hospital ward in flatsim, shown in RViz](https://arena-rosnav.org/static/media/docs/sims/flatsim.webp)
+
+In [Arena](https://github.com/voshch/Arena) it runs as `sim:=flatsim`:
+
+```sh
+arena feature flatsim install
+arena launch sim:=flatsim
+```
+
 ## Layout
 
 ```
