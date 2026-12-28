@@ -3,14 +3,14 @@ name = "flatsim"
 version = "0.1.0"
 dependencies = [
     "attrs",
-    "numpy",
-    "pyb2d3>=0.11,<0.12",
-    "warp-lang",
+    "numpy~=2.5",
+    "pyb2d3~=0.11.1",
+    "warp-lang~=1.20",
 ]
 dynamic = ["description", "license", "maintainers", "scripts"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

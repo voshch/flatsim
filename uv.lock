@@ -50,10 +50,10 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "attrs" },
-    { name = "numpy" },
-    { name = "pyb2d3", specifier = ">=0.11,<0.12" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=7" },
-    { name = "warp-lang" },
+    { name = "numpy", specifier = "~=2.5" },
+    { name = "pyb2d3", specifier = "~=0.11.1" },
+    { name = "pytest", marker = "extra == 'test'", specifier = "~=9.2" },
+    { name = "warp-lang", specifier = "~=1.20" },
 ]
 provides-extras = ["test"]
 
