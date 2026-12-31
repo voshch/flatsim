@@ -298,7 +298,7 @@ def _inside(points: np.ndarray, core: np.ndarray) -> np.ndarray:
     span = end - start
     rel = points[:, None] - start[None]
     side = span[None, :, 0] * rel[..., 1] - span[None, :, 1] * rel[..., 0]
-    return (side >= 0).all(axis=1) | (side <= 0).all(axis=1)  # pyright: ignore[reportReturnType]
+    return (side >= 0).all(axis=1) | (side <= 0).all(axis=1)
 
 
 def _crossings(a: np.ndarray, b: np.ndarray) -> np.ndarray:
