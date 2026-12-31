@@ -20,6 +20,7 @@ def test_bumper_reports_a_touch_that_starts_and_ends_between_exchanges(physics: 
     import ros_gz_interfaces.msg
     from builtin_interfaces.msg import Time
     from flatsim_msgs.msg import Box
+    from rclpy.duration import Duration
 
     from flatsim.params import Dynamics, Physics
     from flatsim.scene import Scene
@@ -42,9 +43,9 @@ def test_bumper_reports_a_touch_that_starts_and_ends_between_exchanges(physics: 
         for step in range(1, 13):
             scene.advance(step * DT, Time(nanosec=round(step * DT * 1e9)), step % stride == 0)
         assert scene.world.robot_state('testbot').x > 2.0
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.05)
+        assert publisher.wait_for_all_acked(Duration(seconds=30.0))
+        for _ in range(100):
+            rclpy.spin_once(node, timeout_sec=0.0)
         assert bumps and bumps[0].contacts[0].collision2.name == 'wall'
         assert not bumps[-1].contacts
         scene.close(node)
