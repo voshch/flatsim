@@ -85,8 +85,9 @@ The server publishes `/clock` and nothing else moves time.
   and then takes the path over, and removes the path on shutdown only while it
   still names its own socket. `FlatsimServer(step_socket=path)` binds it at `path`,
   the default `None` binds none.
-- `/clock` and the robots' messages go out every `ros_dt` of sim time and after the
-  last step of every request, `/clock` also at every pause.
+- `/clock` and the robots' messages go out every `ros_dt` of sim time. The robots'
+  messages also go out on every step of the first `ros_dt` after a robot was spawned or
+  moved, `/clock` also after the last step of every request and at every pause.
 
 Parameters of the `flatsim` node (launch arguments of the same names):
 

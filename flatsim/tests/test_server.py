@@ -65,6 +65,16 @@ def test_ros_dt_spaces_clock_and_odom_of_a_running_server(flatsim, ros_dt: float
         assert gaps == pytest.approx([stride * DT] * len(gaps), abs=1e-6)
 
 
+def test_step_requests_keep_the_odom_on_ros_dt_once_a_robot_was_placed(flatsim) -> None:
+    bench = flatsim(ros_dt=4 * DT)
+    robot = bench.spawn('bot')
+    for _ in range(16):
+        bench.step(1)
+    until(lambda: bench.clock and bench.clock[-1] == pytest.approx(16 * DT, abs=1e-9), 5.0, 'clock of the last request')
+    until(lambda: robot.odom and round(seconds(robot.odom[-1].header.stamp) / DT) == 16, 5.0, 'odom of the last request')
+    assert [k for k in sorted({round(seconds(msg.header.stamp) / DT) for msg in robot.odom}) if k] == [1, 2, 3, 4, 8, 12, 16]
+
+
 def test_unpaused_server_advances_its_clock_within_the_real_time_factor(flatsim) -> None:
     import rclpy.parameter
 

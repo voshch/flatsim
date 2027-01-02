@@ -109,6 +109,7 @@ class FlatsimServer(rclpy.node.Node):
         self._real_time_factor = declare(self, REAL_TIME_FACTOR)
 
         self._ros_dt = declare(self, ROS_DT)
+        self._placed_until = -math.inf
         self._ticks = 0
         self._turns = _Turns()
         self._stop = threading.Event()
@@ -141,15 +142,15 @@ class FlatsimServer(rclpy.node.Node):
         return self._ticks * self._dt
 
     def _advance(self, steps: int, requested: bool) -> None:
-        """Take `steps` physics steps, the caller holds the world lock: /clock and the robots publish every ros_dt and after the last step of a request."""
+        """Take `steps` physics steps, the caller holds the world lock: /clock and the robots publish every ros_dt, the robots also on every step of the first ros_dt after one was placed, /clock also after the last step of a request."""
         self._exchange.period = max(self._ros_dt.value, self._dt)
         for left in range(steps - 1, -1, -1):
             self._ticks += 1
             now = self.now
-            due = self._exchange.due(now) or (requested and not left)
-            self._scene.advance(now, stamp_of(now), due)
+            due = self._exchange.due(now)
+            self._scene.advance(now, stamp_of(now), due or now <= self._placed_until + _TIME_EPS)
             self._publish_objects(now)
-            if due:
+            if due or (requested and not left):
                 self._publish_clock()
 
     def _publish_objects(self, now: float) -> None:
@@ -271,6 +272,7 @@ class FlatsimServer(rclpy.node.Node):
         with self._turns.callback():
             try:
                 self._scene.spawn_robot(self, request, lambda twist: self._on_command(robot, twist))
+                self._placed_until = self.now + self._ros_dt.value
                 response.success = True
             except Exception as e:
                 response.message = repr(e)
@@ -280,6 +282,8 @@ class FlatsimServer(rclpy.node.Node):
     def _set_robot_pose(self, request: SetRobotPose.Request, response: SetRobotPose.Response) -> SetRobotPose.Response:
         with self._turns.callback():
             response.success = self._scene.set_robot_pose(request.name, (request.x, request.y, request.yaw), request.z, stamp_of(self.now))
+            if response.success:
+                self._placed_until = self.now + self._ros_dt.value
         return response
 
     def _delete_robot(self, request: DeleteRobot.Request, response: DeleteRobot.Response) -> DeleteRobot.Response:
